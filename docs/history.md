@@ -2,7 +2,7 @@
 
 这里保存历次实现时观察到的结果，不代表每项检查都在当前版本重新执行过。历史配置格式、端口、版本和测试数量以当时记录为准。
 
-当前使用方式见 [README](../README.md)，当前架构见 [设计方案](design.md)，配置字段见 [配置约定](configuration.md)。
+当前安装入口见 [README](../README.md)，运行和验证命令见[运行指南](service.md)与[开发指南](development.md)。架构和配置分别见[设计文档](design.md)与[配置约定](configuration.md)。
 
 ## 2026-11-17 后端精简阶段的前后端完整验收
 

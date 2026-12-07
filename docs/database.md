@@ -1,6 +1,6 @@
 # 数据库维护与迁移
 
-本指南保存本脚手架的备份、恢复与迁移操作流程。命令均从项目根目录运行，并先安装后端依赖。配置字段见[配置约定](configuration.md)，检查命令总入口见 [README](../README.md#接口类型与验证)。
+本指南保存本脚手架的备份、恢复与迁移操作流程。命令均从项目根目录运行，并先安装后端依赖。配置字段见[配置约定](configuration.md)，检查命令见[开发指南](development.md#接口类型与验证)。
 
 ## SQLite 版本要求
 
@@ -16,9 +16,9 @@ uv run --directory backend python -c 'import sqlite3; print(sqlite3.sqlite_versi
 
 ## 数据库与备份
 
-随附配置的数据库位于项目根目录的 `.data/app.sqlite3`，备份目录为 `.data/backups/`；连接开启 WAL、外键、保守持久化设置和有限锁等待。初始迁移只有 `alembic_version`，没有业务表。`.data/` 是运行数据目录，保持 Git 忽略。服务管理不加锁，固定 .run 只保存记录与控制台输出，运维负责避免并发启停；数据库旁的 `.data/app.sqlite3.lock` 仍覆盖服务使用数据库的完整周期，机制保持不变。数据库锁不替代项目级实例发现，操作入口见 [README 的服务控制](../README.md#服务控制)。
+随附数据库是 `.data/app.sqlite3`，备份目录为 `.data/backups/`。升级、恢复或切换数据库前，先确认目标配置并停止服务及其他数据库使用者。可执行 `sh entrypoints/service.sh stop`，前台服务也可按 Ctrl+C。服务与 `db-upgrade` 共用数据库旁的维护锁，例如 `.data/app.sqlite3.lock`。锁在连接关闭后释放，运行期间保留锁文件。该机制只约束使用同一锁的本机进程。
 
-需要升级前快照时，在修改迁移历史或切换到含新迁移的代码之前，用与当前库版本匹配的代码停服并执行备份；新建空库跳过备份。迁移审查与验证完成后，再显式升级并启动。`db-upgrade` 与应用 lifespan 持有同一个数据库锁，服务运行时会拒绝迁移。执行维护前，直接执行 `sh entrypoints/service.sh stop` 停止当前实例，或在前台服务终端按 Ctrl+C，确认服务清理完成及其他数据库使用者也已停止；文件锁仅约束使用同一锁机制的本机进程。
+已有库需要升级前快照时，在新增或引入 revision 前，使用和当前库版本匹配的代码备份。迁移审查和验证完成后再升级并启动。
 
 ```bash
 # 已有库按需备份：在新增 revision 或切换代码之前执行；新建空库跳过
@@ -31,9 +31,9 @@ uv run --directory backend python -m entrypoints.cli db-upgrade
 sh entrypoints/service.sh start
 ```
 
-维护 CLI 需显式选择指向目标数据库的完整配置，并核对数据路径和版本；`stop` 不加载配置，也不通过配置路径选择实例。备份通过 SQLite Backup API 创建一致性快照，校验完整性与版本后打印路径，保存到 `backup_directory` 指定的位置，不覆盖旧文件。`db-backup` 要求库版本与所用代码一致；生成新 revision 后，不能用新代码备份仍停留在旧 revision 的库，应使用此前与库版本匹配的代码创建快照。
+自定义数据库的维护命令在子命令前加 `--config /absolute/path/app.local.toml`。切换或重启服务时核对是否使用同一目标配置。`stop` 根据实例记录操作，备份命令不负责停服，也不持有服务/升级维护锁。
 
-`db-backup` 不自动停服，也不持有服务/升级操作锁；停服是操作者需要完成的前提，不能从命令成功推断服务已停止。
+SQLite Backup API 创建一致性快照，校验文件完整性和迁移版本后打印路径。快照写入 `backup_directory` 指定的新文件。
 
 恢复时先停止服务并按需备份当前数据库。校验候选快照完整性、版本和记录后，复制到新的数据目录，文件名与 `database_filename` 一致；修改配置文件的 `data_dir` 指向副本，审查并执行必要迁移后再启动。保留原库，确认恢复成功后再处理旧文件。
 
@@ -41,7 +41,7 @@ sh entrypoints/service.sh start
 
 ## 迁移生成、审查与验证
 
-迁移环境、操作入口和版本脚本统一位于 `backend/migrations/`：`operations.py` 提供 Alembic 配置、head 查询和显式升级，`env.py` 负责异步执行环境，`development.py` 负责生成和检查，`versions/` 保存版本历史。迁移文件与模型变更一起交付。已交付并执行过的迁移保持不变，后续修正新增 revision；初始 `0001_baseline` 仍不创建业务表。以下命令从项目根目录运行，先安装后端依赖。
+迁移位于 [backend/migrations/](../backend/migrations/)，与对应模型变更一起交付。已交付并执行过的 revision 通过新的 revision 修正。`0001_baseline` 只建立 Alembic 版本记录。
 
 | 命令                            | 数据库目标与结果                                                                                         |
 | ------------------------------- | -------------------------------------------------------------------------------------------------------- |
@@ -50,7 +50,7 @@ sh entrypoints/service.sh start
 | `db-check`                      | 在独占临时库执行 `base → head`，再检查模型是否存在遗漏的迁移；不生成 revision，失败时返回非零退出码      |
 | `db-upgrade`                    | 显式升级所选 TOML 对应的应用数据库，沿用停服和操作锁要求                                                 |
 
-`db-revision` 与 `db-check` 从完整 TOML 读取并校验设置，在 `testing.temporary_directory` 下创建独占子目录，强制隔离数据、备份、日志和前端输出路径，不连接日常数据库或操作日常服务。临时子目录成功或失败后均清理；已有迁移脚本必须只处理数据库，不调用外部服务或自行访问其他运行路径。这些命令运行可信 Python 迁移代码，不提供脚本沙箱。自定义配置使用 `uv run --directory backend python -m entrypoints.cli --config /absolute/path/app.local.toml db-check`，`--config` 放在子命令前。
+`db-revision` 与 `db-check` 校验所选 TOML，在 `testing.temporary_directory` 下重放独占临时库，结束后清理。迁移脚本应只通过 Alembic 连接处理数据库，因为临时库隔离不提供 Python 脚本沙箱。
 
 ### 1. 按需备份已有库
 
@@ -101,14 +101,14 @@ uv run --directory backend ruff format --config pyproject.toml "$migration_file"
 
 ### 5. 验证空库和旧数据两条路径
 
-先运行迁移检查和相关测试，再按 [README 的验证命令](../README.md#接口类型与验证)完成后端检查：
+先运行迁移检查和相关测试，再按[开发指南的验证命令](development.md#接口类型与验证)完成后端检查：
 
 ```bash
 uv run --directory backend python -m entrypoints.cli db-check
 uv run --directory backend pytest tests/test_migrations.py tests/test_database.py
 ```
 
-`db-check` 证明当前环境能从空库重放迁移，并且在 Alembic 的比较能力内与模型一致；它不检查日常库的实际漂移，也不能证明旧数据转换、所有约束或降级正确。`tests/test_migrations.py` 的合成流程使用独立的测试 revision 和 metadata，分别覆盖只有测试基线、已有后续业务 revision 的情况；真实迁移历史由单独的重放和 CLI 测试验证。baseline 无业务表测试只执行到真实 `0001_baseline`，不随 head 增长。新增业务迁移仍需添加自身的升级回归测试，SQLite batch 重命名和回填示例可供参考：
+`db-check` 验证空库重放和 Alembic 可比较的模型结构。日常库漂移、旧数据转换和降级能力需要单独取证。真实迁移历史与工具的合成回归分开验证，初始无业务表的断言只运行到 `0001_baseline`。有数据变更时补充以下检查。
 
 - 用临时 TOML 和独占 SQLite，将数据库迁移到实际前序 revision，再插入该版本的代表性记录，包括空值、边界值及冲突候选。
 - 执行新迁移，断言旧记录的标识、数量、关键值、回填结果和新约束符合预期，并核对版本；重复升级不应重复转换记录。
@@ -122,30 +122,13 @@ uv run --directory backend pytest tests/test_migrations.py tests/test_database.p
 
 ## 异步数据库调用约定
 
-数据库使用 sqlite+aiosqlite 和 AsyncEngine。数据库模块持有初始为空的 Session 工厂引用，lifespan 在数据库版本检查后进入 session_factory_scope(engine)，在该作用域内初始化 async_sessionmaker；每个请求经无参数 get_session() 获得独立 AsyncSession。app.state 不再保存工厂，SessionDep 的业务调用方式不变。
+[数据库模块](../backend/app/infra/database.py)使用 `sqlite+aiosqlite`。AsyncEngine 按连接设置外键、锁等待、日志和持久性级别，通过 SQLAlchemy 显式发出 BEGIN，使 DDL 与 SAVEPOINT 服从外层事务。随附配置使用 WAL，写入仍受 SQLite 单写入者约束。普通连接使用 `mode=rw`，缺库时失败。
 
-实现保持在 app/infra/database.py 单模块，按实际职责组织，不引入多数据库分支、通用 DAO、审计或软删除层：
+`lifespan` 在版本检查完成后进入 `session_factory_scope(engine)`。请求经 `get_session()` 获得独立 AsyncSession，退出时关闭。重复初始化或在作用域之外取会话会报错。含数据库 I/O 的代码使用 `async/await`，Service 在 `async with session.begin()` 中管理写入，序列化前显式加载所需关系。系统关闭顺序见[应用生命周期](design.md#应用装配与资源生命周期)。
 
-| 函数或依赖                     | 职责                                                                                 |
-| ------------------------------ | ------------------------------------------------------------------------------------ |
-| _resolve_database_path()       | 解析操作目标，临时数据库覆盖仍执行现有路径安全校验                                   |
-| create_database_engine()       | 固定创建 SQLite 异步引擎，装配文件 URI、连接池参数及本次引擎的事件监听，默认禁止建库 |
-| _configure_sqlite_connection() | 每次实际连接时设置外键、有限锁等待、日志与持久性级别，并关闭初始化游标               |
-| _begin_sqlite_transaction()    | 由 SQLAlchemy 显式发出 BEGIN，统一读写、DDL 和 SAVEPOINT 的外层事务                  |
-| session_factory_scope(engine)  | 发布模块中的请求会话工厂，在正常退出、异常或取消时清除，不关闭传入引擎               |
-| get_session() / SessionDep     | 从模块持有的工厂创建请求独占 Session，无 Request 参数，退出时关闭，不隐式提交        |
+迁移和备份使用各自的引擎或连接。在线 Alembic 从上下文取得绝对 `database_path`，以 `AsyncConnection.run_sync()` 桥接 DDL；临时重放只传运行目标，连接参数沿用进程配置。取消备份时等待已提交的复制完成，关闭连接并清理未返回的快照，然后传播取消。更多配置来源和权限边界见[配置约定](configuration.md#python-配置访问)。
 
-连接监听只注册在 create_database_engine() 返回的具体引擎上，不在模块导入时注册全局监听或打开连接。Session 工厂也只在 lifespan 进入作用域时创建；未初始化或已清除时，请求依赖明确报错，不隐式初始化。重复进入作用域会报错且保留原工厂，退出后可供下一次独立生命周期重新初始化。lifespan 退出时先清除工厂引用，再 await engine.dispose()，随后释放数据库维护锁；provider 和日志清理仍在其后。CLI、备份和迁移使用各自的引擎或连接，不依赖该请求工厂。正常连接的 mode=rw 在首次连接及重连时都拒绝创建缺失数据库。
-
-含数据库 I/O 的 Router、Service 和 DAO 使用 `async def`，通过 `await session.execute()`、`await session.flush()` 等访问数据库。写入事务由 Service 使用 `async with session.begin()` 管理，成功提交、失败回滚。纯计算的 Hello Service 可以继续使用普通函数。
-
-不要跨并发任务共享 AsyncSession，也不要将未加载的 ORM 关系交给响应序列化触发隐式 I/O。SQLite 连接使用 SQLAlchemy 事件方式显式发出 BEGIN，保留外键、WAL 和事务完整性；DDL 可以随外层事务回滚，释放 SAVEPOINT 不提交外层事务。请求依赖关闭未提交的 Session 时回滚，事务成功提交仍由业务边界显式负责。
-
-Alembic 的命令入口仍是维护 CLI：所有子命令先校验并绑定 --config 所选配置，数据库引擎、备份和迁移工具执行时统一读取 config.settings。migrations/operations.py 管理版本 head 与显式升级；env.py 从 Alembic attributes 取得明确的绝对 database_path，再创建异步引擎，通过 AsyncConnection.run_sync 桥接 DDL，缺失路径时报错而不回退应用数据库。不要在请求内自动升级数据库。测试准备先绑定临时配置，再调用无参数 upgrade_database()；异步测试在线程边界调用。验证特定旧版本时使用 migration_config(database_path=temporary_database)，再显式调用 Alembic 的目标 revision。只查看 heads/history 的命令不受在线目标要求影响。
-
-备份实现在 backend/app/maintenance/backup.py，无参数 DatabaseBackup 在执行时读取 config.settings 并调用 aiosqlite 的异步 Backup API；CLI 校验参数并绑定配置后，直接实例化 DatabaseBackup 或 DatabaseMigrations，不保留只返回实例的维护工厂。CLI 仍负责备份的事件循环，取消时等待已经提交的复制完成，再关闭目标连接、删除未返回的快照并继续传播取消，不重新发起复制。
-
-`database.synchronous` 是 SQLite 的持久化级别，与 SQLAlchemy 的同步/异步调用方式无关。异步驱动使用相同的 SQLite 文件格式，不需要另建数据库或切换迁移版本。
+`database.synchronous` 控制 SQLite 持久化级别，异步驱动沿用原 SQLite 文件格式。
 
 ## 模型约束与命名
 
