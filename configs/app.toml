@@ -47,7 +47,8 @@ openapi_path = "/openapi.json"
 [service]
 # 管理文件固定在项目根 .run/；服务管理无锁，运维负责避免并发和非预期多实例。
 # 控制台输出为 .run/console.log；应用日志仍使用 [logging]。
-# Uvicorn 监听地址（主机名或无方括号 IP 字面量，不含端口）。
+# Uvicorn 监听地址（RFC 1123 主机名或无方括号 IP 字面量，不含端口与 % zone ID）；
+# 修改后同步核对 allowed_hosts、allowed_origins 与 frontend/configs/vite.toml 的 proxy_target。
 host = "127.0.0.1"
 # Uvicorn 监听的 HTTP 端口，1–65535；修改后同步检查 allowed_origins 与 frontend/configs/vite.toml。
 port = 18001

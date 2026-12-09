@@ -1,5 +1,6 @@
 """只读检查运行环境、工具链及前后端配置一致性。"""
 
+import ipaddress
 import json
 import re
 import shutil
@@ -50,7 +51,25 @@ def _run_version_probe(command: list[str]) -> tuple[int, ...] | None:
     return _parse_version(completed.stdout)
 
 
+def _normalize_host(value: str) -> str:
+    try:
+        return ipaddress.ip_address(value).compressed
+    except ValueError:
+        return value.lower()
+
+
 def _check_application_config() -> CheckResult:
+    health_url = settings.service.health_url
+    health_host = urlsplit(health_url).hostname
+    if health_host is None or _normalize_host(health_host) not in settings.allowed_hosts:
+        return CheckResult(
+            name="application-config",
+            ok=False,
+            detail=(
+                f"Health check host {health_host!r} (from {health_url}) "
+                "is missing from allowed_hosts"
+            ),
+        )
     return CheckResult(
         name="application-config",
         ok=True,
@@ -172,16 +191,47 @@ def _check_frontend_toolchain(project_root: Path) -> CheckResult:
     )
 
 
-def _origin_for_vite(host: str, port: int) -> str:
-    if host == "0.0.0.0":
-        normalized = "127.0.0.1"
-    elif host == "::":
-        normalized = "[::1]"
-    elif ":" in host:
-        normalized = f"[{host}]"
-    else:
-        normalized = host
-    return f"http://{normalized}:{port}"
+def _vite_access_host(host: str) -> str:
+    try:
+        ip = ipaddress.ip_address(host)
+    except ValueError:
+        return host.lower()
+    if ip.is_unspecified:
+        return "127.0.0.1" if ip.version == 4 else "::1"
+    return ip.compressed
+
+
+def _format_origin(host: str, port: int) -> str:
+    url_host = f"[{host}]" if ":" in host else host
+    return f"http://{url_host}:{port}"
+
+
+def _is_proxy_host_compatible(service_host: str, proxy_host: str) -> bool:
+    normalized_service = _normalize_host(service_host)
+    normalized_proxy = _normalize_host(proxy_host)
+    if normalized_service == normalized_proxy:
+        return True
+    try:
+        service_ip = ipaddress.ip_address(normalized_service)
+    except ValueError:
+        service_ip = None
+    try:
+        proxy_ip = ipaddress.ip_address(normalized_proxy)
+    except ValueError:
+        proxy_ip = None
+
+    if service_ip is not None:
+        if service_ip.is_unspecified:
+            if normalized_proxy == "localhost":
+                return True
+            return proxy_ip is not None and proxy_ip.version == service_ip.version
+        if service_ip.is_loopback and normalized_proxy == "localhost":
+            return True
+        return False
+
+    if normalized_service == "localhost":
+        return proxy_ip is not None and proxy_ip.is_loopback
+    return False
 
 
 def _check_vite_config(project_root: Path) -> CheckResult:
@@ -206,8 +256,17 @@ def _check_vite_config(project_root: Path) -> CheckResult:
     proxy_target = data["proxy_target"]
     strict_port = data["strict_port"]
     change_origin = data["change_origin"]
-    if not isinstance(host, str) or not host.strip() or any(ch.isspace() for ch in host):
+    if (
+        not isinstance(host, str)
+        or not host.strip()
+        or any(ch.isspace() or ch in "/@?#[]%" for ch in host)
+    ):
         return CheckResult("vite-config", False, f"Invalid vite host: {host!r}")
+    if ":" in host:
+        try:
+            ipaddress.ip_address(host)
+        except ValueError:
+            return CheckResult("vite-config", False, f"Invalid vite host: {host!r}")
     if type(port) is not int or not 1 <= port <= 65535:
         return CheckResult("vite-config", False, f"Invalid vite port: {port!r}")
     if strict_port is not True or type(change_origin) is not bool:
@@ -234,7 +293,32 @@ def _check_vite_config(project_root: Path) -> CheckResult:
             f"proxy_target port ({proxy_port}) != service.port ({settings.service.port})",
         )
 
-    vite_origin = _origin_for_vite(host, port)
+    proxy_host = _normalize_host(parsed_proxy.hostname)
+    if not _is_proxy_host_compatible(settings.service.host, proxy_host):
+        return CheckResult(
+            "vite-config",
+            False,
+            (
+                f"proxy_target host {proxy_host!r} is incompatible with "
+                f"service.host {settings.service.host!r}"
+            ),
+        )
+    if change_origin and proxy_host not in settings.allowed_hosts:
+        return CheckResult(
+            "vite-config",
+            False,
+            f"proxy_target host {proxy_host!r} is missing from allowed_hosts",
+        )
+
+    vite_host = _vite_access_host(host)
+    if vite_host not in settings.allowed_hosts:
+        return CheckResult(
+            "vite-config",
+            False,
+            f"Vite host {vite_host!r} is missing from allowed_hosts",
+        )
+
+    vite_origin = _format_origin(vite_host, port)
     if vite_origin != settings.service.health_url and vite_origin not in settings.allowed_origins:
         return CheckResult(
             "vite-config",

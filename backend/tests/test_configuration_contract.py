@@ -418,19 +418,49 @@ def test_obsolete_sections_are_rejected(tmp_path: Path, section: str) -> None:
     )
 
 
-@pytest.mark.parametrize("host", ["127.0.0.1", "localhost", "::1", "0.0.0.0", "::"])
-def test_valid_service_hosts_are_accepted(tmp_path: Path, host: str) -> None:
+@pytest.mark.parametrize(
+    ("raw_host", "expected_host", "expected_health_url"),
+    [
+        ("127.0.0.1", "127.0.0.1", "http://127.0.0.1:18001"),
+        ("localhost", "localhost", "http://localhost:18001"),
+        ("LOCALHOST", "localhost", "http://localhost:18001"),
+        ("my-host.local", "my-host.local", "http://my-host.local:18001"),
+        ("::1", "::1", "http://[::1]:18001"),
+        ("0:0:0:0:0:0:0:1", "::1", "http://[::1]:18001"),
+        ("0.0.0.0", "0.0.0.0", "http://127.0.0.1:18001"),
+        ("::", "::", "http://[::1]:18001"),
+        ("0:0:0:0:0:0:0:0", "::", "http://[::1]:18001"),
+    ],
+)
+def test_valid_service_hosts_are_accepted_and_normalized(
+    tmp_path: Path, raw_host: str, expected_host: str, expected_health_url: str
+) -> None:
     path = write_config(tmp_path)
     data = read_config(path)
-    data["service"]["host"] = host
+    data["service"]["host"] = raw_host
     save_config(path, data)
     loaded = load_settings(path)
-    assert loaded.service.host == host
+    assert loaded.service.host == expected_host
+    assert loaded.service.health_url == expected_health_url
 
 
 @pytest.mark.parametrize(
     "host",
-    ["", "127.0.0.1:18001", "[::1]", "127.0.0.1 ", "http://127.0.0.1", "not:an:ipv6"],
+    [
+        "",
+        "127.0.0.1:18001",
+        "[::1]",
+        "fe80::1%lo0",
+        "bad;host",
+        "-badhost",
+        "bad-.local",
+        "a..b",
+        ".local",
+        "127.0.0.999",
+        "127.0.0.1 ",
+        "http://127.0.0.1",
+        "not:an:ipv6",
+    ],
 )
 def test_invalid_service_hosts_are_rejected(tmp_path: Path, host: str) -> None:
     path = write_config(tmp_path)
@@ -809,7 +839,17 @@ def test_doctor_reports_pass_and_detects_vite_or_tool_failures(
     assert not (project / "logs").exists()
     assert not (project / "configs/app.dev.local.toml").exists()
 
-    # 1) Vite proxy_target 端口与 service.port 不一致
+    # 1) health_url 主机不在 allowed_hosts 中
+    blocked_health = write_config(tmp_path / "blocked-health")
+    blocked_data = read_config(blocked_health)
+    blocked_data["allowed_hosts"] = ["localhost"]
+    save_config(blocked_health, blocked_data)
+    app_config.bind_settings(load_settings(blocked_health))
+    blocked_results = {item.name: item for item in run_doctor()}
+    assert blocked_results["application-config"].ok is False
+    assert "allowed_hosts" in blocked_results["application-config"].detail
+
+    # 2) Vite proxy_target 端口与 service.port 不一致
     mismatch_config = write_config(tmp_path / "mismatch")
     mismatch_data = read_config(mismatch_config)
     mismatch_data["service"]["port"] = 19999
@@ -819,7 +859,32 @@ def test_doctor_reports_pass_and_detects_vite_or_tool_failures(
     assert mismatch_results["vite-config"].ok is False
     assert "service.port" in mismatch_results["vite-config"].detail
 
-    # 2) allowed_origins 缺少 Vite origin
+    # 3) service.host 与 vite.toml proxy_target 主机不可达（例如 ::1 vs 127.0.0.1）
+    ipv6_config = write_config(tmp_path / "ipv6-mismatch")
+    ipv6_data = read_config(ipv6_config)
+    ipv6_data["service"]["host"] = "::1"
+    save_config(ipv6_config, ipv6_data)
+    app_config.bind_settings(load_settings(ipv6_config))
+    ipv6_results = {item.name: item for item in run_doctor()}
+    assert ipv6_results["application-config"].ok is True
+    assert ipv6_results["vite-config"].ok is False
+    assert "incompatible" in ipv6_results["vite-config"].detail
+
+    # 4) vite.toml 带方括号 IPv6 被明确拒绝，不会拼出 [[::1]]
+    vite_path = project / "frontend/configs/vite.toml"
+    original_vite = vite_path.read_text(encoding="utf-8")
+    try:
+        vite_path.write_text(
+            original_vite.replace('host = "127.0.0.1"', 'host = "[::1]"'), encoding="utf-8"
+        )
+        app_config.bind_settings(load_settings(project / "configs/app.toml"))
+        bracket_results = {item.name: item for item in run_doctor()}
+        assert bracket_results["vite-config"].ok is False
+        assert "[[::1]]" not in bracket_results["vite-config"].detail
+    finally:
+        vite_path.write_text(original_vite, encoding="utf-8")
+
+    # 5) allowed_origins 缺少 Vite origin
     origin_config = write_config(tmp_path / "missing-origin")
     origin_data = read_config(origin_config)
     origin_data["allowed_origins"] = ["http://127.0.0.1:18001"]
@@ -829,7 +894,28 @@ def test_doctor_reports_pass_and_detects_vite_or_tool_failures(
     assert origin_results["vite-config"].ok is False
     assert "allowed_origins" in origin_results["vite-config"].detail
 
-    # 3) CLI 退出码验证（通过与失败）
+    # 6) change_origin = true 时 proxy_target 主机不在 allowed_hosts
+    proxy_host_config = write_config(tmp_path / "proxy-host-not-allowed")
+    proxy_host_data = read_config(proxy_host_config)
+    proxy_host_data["service"]["host"] = "0.0.0.0"
+    proxy_host_data["allowed_hosts"] = ["127.0.0.1"]
+    save_config(proxy_host_config, proxy_host_data)
+    try:
+        vite_path.write_text(
+            original_vite.replace(
+                'proxy_target = "http://127.0.0.1:18001"',
+                'proxy_target = "http://localhost:18001"',
+            ),
+            encoding="utf-8",
+        )
+        app_config.bind_settings(load_settings(proxy_host_config))
+        proxy_host_results = {item.name: item for item in run_doctor()}
+        assert proxy_host_results["vite-config"].ok is False
+        assert "allowed_hosts" in proxy_host_results["vite-config"].detail
+    finally:
+        vite_path.write_text(original_vite, encoding="utf-8")
+
+    # 7) CLI 退出码验证（通过与失败）
     ok_cli = subprocess.run(
         [sys.executable, "-m", "entrypoints.cli", "doctor"],
         cwd=PROJECT_ROOT / "backend",

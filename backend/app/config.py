@@ -1,5 +1,6 @@
 import ipaddress
 import os
+import re
 import tomllib
 from datetime import timedelta
 from pathlib import Path
@@ -83,8 +84,14 @@ class DatabaseSettings(ConfigSection):
     pool_timeout_seconds: float = Field(gt=0)  # 连接池耗尽后等待可用连接的期限，秒。
 
 
+_HOSTNAME_LABEL = re.compile(r"^[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?$")
+_INVALID_SERVICE_HOST = (
+    "service.host must be an RFC 1123 hostname or IP literal without port, brackets, or zone ID"
+)
+
+
 class ServiceSettings(ConfigSection):
-    host: str = Field(min_length=1)  # Uvicorn 监听地址（主机名或无方括号 IP 字面量）。
+    host: str = Field(min_length=1)  # Uvicorn 监听地址（RFC 1123 主机名或无方括号 IP 字面量）。
     port: int = Field(ge=1, le=65535)  # Uvicorn 监听端口，1–65535。
     startup_timeout_seconds: float = Field(gt=0)  # 后台启动等待应用及健康检查就绪的期限。
     stop_timeout_seconds: float = Field(gt=0)  # 停止等待进程清理完成的期限；超时不强杀。
@@ -92,29 +99,39 @@ class ServiceSettings(ConfigSection):
     @field_validator("host")
     @classmethod
     def validate_host(cls, value: str) -> str:
-        if any(ch.isspace() for ch in value) or any(ch in "/@?#[]" for ch in value):
-            raise ValueError(
-                "service.host must be a hostname or IP literal without port or brackets"
-            )
-        if ":" in value:
-            try:
-                ipaddress.ip_address(value)
-            except ValueError as exc:
-                raise ValueError(
-                    "service.host must be a hostname or IP literal without port or brackets"
-                ) from exc
-        return value
+        if any(ch.isspace() or ord(ch) < 32 or ord(ch) == 127 for ch in value) or any(
+            ch in "/@?#[]%" for ch in value
+        ):
+            raise ValueError(_INVALID_SERVICE_HOST)
+        try:
+            ip = ipaddress.ip_address(value)
+        except ValueError:
+            pass
+        else:
+            return ip.compressed
+
+        if ":" in value or len(value) > 253 or value.startswith(".") or value.endswith("."):
+            raise ValueError(_INVALID_SERVICE_HOST)
+        labels = value.split(".")
+        if all(label.isdigit() for label in labels) or not all(
+            _HOSTNAME_LABEL.fullmatch(label) for label in labels
+        ):
+            raise ValueError(_INVALID_SERVICE_HOST)
+        return value.lower()
 
     @property
     def health_url(self) -> str:
-        if self.host == "0.0.0.0":
-            health_host = "127.0.0.1"
-        elif self.host == "::":
-            health_host = "[::1]"
-        elif ":" in self.host:
-            health_host = f"[{self.host}]"
-        else:
+        try:
+            ip = ipaddress.ip_address(self.host)
+        except ValueError:
             health_host = self.host
+        else:
+            if ip.is_unspecified:
+                health_host = "127.0.0.1" if ip.version == 4 else "[::1]"
+            elif ip.version == 6:
+                health_host = f"[{ip.compressed}]"
+            else:
+                health_host = ip.compressed
         return f"http://{health_host}:{self.port}"
 
 
