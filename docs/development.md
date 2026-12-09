@@ -1,10 +1,6 @@
 # 开发与验证
 
-从项目根目录执行下列命令。首次安装使用 [README](../README.md#首次运行) 中的版本声明和锁文件。已安装 mise 和 Corepack 时，可按项目声明选择 Node.js 和 pnpm，并打印实际的 pnpm 版本。
-
-```bash
-(cd frontend && mise exec "node@$(cat ../.node-version)" -- corepack pnpm --version)
-```
+从项目根目录执行下列命令。首次安装使用 [README](../README.md#首次运行) 中的版本声明和锁文件，并确保 `PATH` 中已提供版本匹配的 `uv`、`node` 与 `pnpm`。
 
 可通过一键只读自检核对运行环境、工具链及前后端配置一致性，也可通过根目录 [Makefile](../Makefile) 快捷执行常用命令（`make help` 查看全部目标）：
 

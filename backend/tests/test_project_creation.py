@@ -735,29 +735,23 @@ def test_generated_documents_are_clean_linked_and_prettier_formatted(tmp_path: P
             assert resolved.exists(), f"Broken link {link} in {doc.relative_to(target)}"
 
     prettier = PROJECT_ROOT / "frontend/node_modules/.bin/prettier"
-    if prettier.is_file():
-        node_version = (PROJECT_ROOT / ".node-version").read_text(encoding="utf-8").strip()
-        prefix: list[str] | None = None
+    if prettier.is_file() and shutil.which("node") is not None:
+        declared_node = (PROJECT_ROOT / ".node-version").read_text(encoding="utf-8").strip()
+        declared_parts = tuple(int(part) for part in declared_node.split(".")[:3])
+        probe = subprocess.run(
+            ["node", "--version"], capture_output=True, text=True, check=False, timeout=5
+        )
+        version_match = re.search(r"v?(\d+)\.(\d+)\.(\d+)", probe.stdout)
+        actual_parts = (
+            tuple(int(part) for part in version_match.groups())
+            if probe.returncode == 0 and version_match is not None
+            else None
+        )
         if (
-            shutil.which("node") is not None
-            and subprocess.run(
-                ["node", "--version"], capture_output=True, check=False, timeout=5
-            ).returncode
-            == 0
+            actual_parts is not None
+            and actual_parts[0] == declared_parts[0]
+            and actual_parts >= declared_parts
         ):
-            prefix = []
-        elif (
-            shutil.which("mise") is not None
-            and subprocess.run(
-                ["mise", "exec", f"node@{node_version}", "--", "node", "--version"],
-                capture_output=True,
-                check=False,
-                timeout=10,
-            ).returncode
-            == 0
-        ):
-            prefix = ["mise", "exec", f"node@{node_version}", "--"]
-        if prefix is not None:
             docs_to_check = [str(target / "README.md"), str(target / "AGENTS.md")]
             docs_to_check.extend(str(path) for path in sorted((target / "docs").glob("*.md")))
             docs_to_check.append(str(target / "backend/AGENTS.md"))
@@ -765,7 +759,6 @@ def test_generated_documents_are_clean_linked_and_prettier_formatted(tmp_path: P
             docs_to_check.append(str(target / "frontend/AGENTS.md"))
             check = subprocess.run(
                 [
-                    *prefix,
                     str(prettier),
                     "--config",
                     str(PROJECT_ROOT / ".prettierrc.toml"),

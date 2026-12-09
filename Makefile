@@ -1,7 +1,6 @@
 .DEFAULT_GOAL := help
 
-NODE_VERSION := $(shell tr -d '[:space:]' < .node-version)
-PNPM := $(shell if pnpm --version >/dev/null 2>&1; then echo "pnpm"; elif command -v mise >/dev/null 2>&1; then echo "mise exec node@$(NODE_VERSION) -- corepack pnpm"; else echo "pnpm"; fi)
+PNPM ?= pnpm
 EXTRA_PY_TARGETS := $(if $(wildcard scripts/create_project.py),../scripts/create_project.py,)
 CREATOR_SHELL := $(wildcard scripts/create-project.sh)
 

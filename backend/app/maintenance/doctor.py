@@ -148,45 +148,26 @@ def _check_frontend_toolchain(project_root: Path) -> CheckResult:
 
     node_version = _run_version_probe(["node", "--version"]) if shutil.which("node") else None
     pnpm_version = _run_version_probe(["pnpm", "--version"]) if shutil.which("pnpm") else None
-    via_mise = False
-    if (node_version is None or pnpm_version is None) and shutil.which("mise") is not None:
-        if node_version is None:
-            node_version = _run_version_probe(
-                ["mise", "exec", f"node@{declared_node_text}", "--", "node", "--version"]
-            )
-            via_mise = via_mise or node_version is not None
-        if pnpm_version is None:
-            pnpm_version = _run_version_probe(
-                [
-                    "mise",
-                    "exec",
-                    f"node@{declared_node_text}",
-                    "--",
-                    "corepack",
-                    "pnpm",
-                    "--version",
-                ]
-            )
-            via_mise = via_mise or pnpm_version is not None
-
-    if node_version is None or pnpm_version is None:
-        return CheckResult(
-            "frontend-toolchain",
-            False,
-            f"Node.js {declared_node_text} or pnpm {declared_pnpm_text} is unavailable",
-        )
-
-    node_ok = node_version[0] == declared_node[0] and node_version >= declared_node
-    pnpm_ok = pnpm_version[0] == declared_pnpm[0] and pnpm_version >= declared_pnpm
-    actual_node = ".".join(map(str, node_version))
-    actual_pnpm = ".".join(map(str, pnpm_version))
-    runner = " via mise" if via_mise else ""
+    node_ok = (
+        node_version is not None
+        and len(node_version) >= 3
+        and node_version[0] == declared_node[0]
+        and node_version >= declared_node
+    )
+    pnpm_ok = (
+        pnpm_version is not None
+        and len(pnpm_version) >= 3
+        and pnpm_version[0] == declared_pnpm[0]
+        and pnpm_version >= declared_pnpm
+    )
+    actual_node = ".".join(map(str, node_version)) if node_version is not None else "missing"
+    actual_pnpm = ".".join(map(str, pnpm_version)) if pnpm_version is not None else "missing"
     return CheckResult(
         name="frontend-toolchain",
         ok=node_ok and pnpm_ok,
         detail=(
             f"node {actual_node} (requires >={declared_node_text}, <{declared_node[0] + 1}), "
-            f"pnpm {actual_pnpm} (requires >={declared_pnpm_text}, <{declared_pnpm[0] + 1}){runner}"
+            f"pnpm {actual_pnpm} (requires >={declared_pnpm_text}, <{declared_pnpm[0] + 1})"
         ),
     )
 

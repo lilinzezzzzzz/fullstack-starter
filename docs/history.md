@@ -10,7 +10,7 @@
 
 - 模板与生成项目解耦：创建器排除模板专属资产（`scripts/`、`backend/tests/test_project_creation.py`、`docs/project-creation.md`、`docs/project-alignment.md` 及模板演进历史），在新项目写入 `.scaffold.json` 溯源元数据与干净初始 `docs/history.md`；文档改用 `<!-- scaffold-only:start/end -->` 显式标记裁剪、表格条目清理重对齐与带主机上下文的端口替换。
 - 配置契约瘦身与维护 CLI：将 `service.host` / `service.port` 收归 `configs/app.toml` 并经 `export-service-settings` 导出给 `entrypoints/service.sh`、`scripts/create_project.py` 与 `frontend/scripts/run-e2e.mjs`；将锁死不可调的 `[telemetry]` 与 `[telemetry.span_limits]` 收拢为 `app/telemetry/environment.py` 不可变常量；新增 `prepare-dev-config`（生成被忽略的 `configs/app.dev.local.toml`）与只读环境及跨配置一致性自检 `doctor`。
-- 开发体验与业务底座：将 OpenAPI 中文元数据迁回后端 Router/Schema 源头，移除 `frontend/scripts/generate-api-types.mjs` 硬编码翻译字典；扩展 `frontend/src/api/client.ts`（`requestJSON`、`requestVoid`、`sendJSON`、`ApiError.details` 及 `traceparent` 兜底提取）并补充 Node 原生单元测试 `frontend/scripts/client.test.mjs`；新增根目录 `Makefile`（自动兼容直接 `pnpm` 与 `mise exec`）并补充带 `SessionDep` 的读写 Service 与前端写操作规范样板。
+- 开发体验与业务底座：将 OpenAPI 中文元数据迁回后端 Router/Schema 源头，移除 `frontend/scripts/generate-api-types.mjs` 硬编码翻译字典；扩展 `frontend/src/api/client.ts`（`requestJSON`、`requestVoid`、`sendJSON`、`ApiError.details` 及 `traceparent` 兜底提取）并补充 Node 原生单元测试 `frontend/scripts/client.test.mjs`；新增根目录 `Makefile`（直接调用 `PATH` 中的 `uv` 与 `pnpm`，不绑定特定版本管理器）并补充带 `SessionDep` 的读写 Service 与前端写操作规范样板。
 
 验证环境为 macOS arm64、Python 3.14.7、SQLite 3.53.1、Node 24.22.0、pnpm 9.12.2：
 

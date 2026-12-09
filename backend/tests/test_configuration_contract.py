@@ -805,6 +805,18 @@ def test_prepare_dev_config_preserves_comments_and_validates_target(
     assert load_settings(cli_output).serve_frontend is False
 
 
+def _install_toolchain_stubs(directory: Path, *, node: str | None, pnpm: str | None) -> Path:
+    directory.mkdir(parents=True, exist_ok=True)
+    for name, version in (("node", node), ("pnpm", pnpm)):
+        stub = directory / name
+        if version is None:
+            stub.write_text("#!/bin/sh\nexit 127\n", encoding="utf-8")
+        else:
+            stub.write_text(f"#!/bin/sh\nprintf '%s\\n' '{version}'\n", encoding="utf-8")
+        stub.chmod(0o755)
+    return directory
+
+
 def test_doctor_reports_pass_and_detects_vite_or_tool_failures(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -821,6 +833,15 @@ def test_doctor_reports_pass_and_detects_vite_or_tool_failures(
     (project / "configs/app.toml").write_text(
         CONFIG_FILE.read_text(encoding="utf-8"), encoding="utf-8"
     )
+    declared_node = (PROJECT_ROOT / ".node-version").read_text(encoding="utf-8").strip()
+    declared_pnpm = json.loads(
+        (PROJECT_ROOT / "frontend/package.json").read_text(encoding="utf-8")
+    )["packageManager"].removeprefix("pnpm@")
+    good_tools = _install_toolchain_stubs(
+        tmp_path / "good-tools", node=f"v{declared_node}", pnpm=declared_pnpm
+    )
+    base_path = os.environ["PATH"]
+    monkeypatch.setenv("PATH", f"{good_tools}{os.pathsep}{base_path}")
     monkeypatch.setattr(app_config, "PROJECT_ROOT", project)
     app_config.bind_settings(load_settings(project / "configs/app.toml"))
 
@@ -941,7 +962,32 @@ def test_doctor_reports_pass_and_detects_vite_or_tool_failures(
     assert fail_cli.returncode == 1
     assert "[FAIL] vite-config:" in fail_cli.stdout
 
-    # 4) 系统工具缺失
+    # 8) node / pnpm 版本不匹配或缺失
+    app_config.bind_settings(load_settings(project / "configs/app.toml"))
+    bad_node_tools = _install_toolchain_stubs(
+        tmp_path / "bad-node", node="v22.0.0", pnpm=declared_pnpm
+    )
+    monkeypatch.setenv("PATH", f"{bad_node_tools}{os.pathsep}{base_path}")
+    bad_node_results = {item.name: item for item in run_doctor()}
+    assert bad_node_results["frontend-toolchain"].ok is False
+
+    bad_pnpm_tools = _install_toolchain_stubs(
+        tmp_path / "bad-pnpm", node=f"v{declared_node}", pnpm="10.0.0"
+    )
+    monkeypatch.setenv("PATH", f"{bad_pnpm_tools}{os.pathsep}{base_path}")
+    bad_pnpm_results = {item.name: item for item in run_doctor()}
+    assert bad_pnpm_results["frontend-toolchain"].ok is False
+
+    missing_pnpm_tools = _install_toolchain_stubs(
+        tmp_path / "missing-pnpm", node=f"v{declared_node}", pnpm=None
+    )
+    monkeypatch.setenv("PATH", f"{missing_pnpm_tools}{os.pathsep}{base_path}")
+    missing_pnpm_results = {item.name: item for item in run_doctor()}
+    assert missing_pnpm_results["frontend-toolchain"].ok is False
+    assert "missing" in missing_pnpm_results["frontend-toolchain"].detail
+
+    # 9) 系统工具缺失
     monkeypatch.setenv("PATH", "")
     missing_tool_results = {item.name: item for item in run_doctor()}
     assert missing_tool_results["system-tools"].ok is False
+    assert missing_tool_results["frontend-toolchain"].ok is False
