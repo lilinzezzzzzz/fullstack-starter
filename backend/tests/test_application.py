@@ -40,6 +40,8 @@ from tests.helpers import settings_for, write_config
         "migrations.operations",
         "migrations.development",
         "app.maintenance.backup",
+        "app.maintenance.dev_config",
+        "app.maintenance.doctor",
     ],
 )
 def test_plain_import_does_not_load_settings_or_create_runtime_resources(

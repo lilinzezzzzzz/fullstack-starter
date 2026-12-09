@@ -1,5 +1,7 @@
-from pydantic import BaseModel
+from pydantic import BaseModel, ConfigDict, Field
 
 
 class HelloResponse(BaseModel):
-    message: str
+    model_config = ConfigDict(title="Hello 欢迎语响应")
+
+    message: str = Field(title="消息")

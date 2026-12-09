@@ -1,5 +1,7 @@
 import json
 import os
+import re
+import shutil
 import subprocess
 import sys
 import tomllib
@@ -20,6 +22,35 @@ def run_creator(script: Path, cwd: Path, arguments: list[str]) -> subprocess.Com
     return subprocess.run(
         ["sh", str(script), *arguments], cwd=cwd, capture_output=True, text=True, timeout=30
     )
+
+
+def stage_scaffold_template(destination: Path) -> Path:
+    if shutil.which("rsync") is None:
+        pytest.skip("rsync is required to stage an isolated scaffold template")
+    destination.mkdir(parents=True, exist_ok=True)
+    subprocess.run(
+        [
+            "rsync",
+            "-a",
+            "--exclude=.git",
+            "--exclude=.venv",
+            "--exclude=node_modules",
+            "--exclude=.pnpm-store",
+            "--exclude=/.run/",
+            "--exclude=/.data/",
+            "--exclude=/logs/",
+            "--exclude=/frontend/dist/",
+            "--exclude=__pycache__",
+            "--exclude=.pytest_cache",
+            "--exclude=.ruff_cache",
+            "--exclude=.env*",
+            "--exclude=.secrets*",
+            f"{PROJECT_ROOT}/",
+            f"{destination}/",
+        ],
+        check=True,
+    )
+    return destination
 
 
 def exported_settings(project: Path) -> dict:
@@ -58,7 +89,9 @@ def test_create_project_is_clean_independent_and_keeps_locked_dependencies(tmp_p
     assert "sh entrypoints/service.sh run" in result.stdout
     settings = exported_settings(target)
     assert settings["application"]["title"] == "ledger-app"
-    assert "server_port=18123" in (target / "entrypoints/service.sh").read_text()
+    assert settings["service"]["port"] == 18123
+    service_script = (target / "entrypoints/service.sh").read_text(encoding="utf-8")
+    assert not re.search(r"^server_port=\d+$", service_script, re.MULTILINE)
     assert not (target / ".env").exists()
     assert not (target / ".env.example").exists()
     assert "vite" not in settings
@@ -85,6 +118,7 @@ def test_create_project_is_clean_independent_and_keeps_locked_dependencies(tmp_p
     assert (target / "backend/migrations/versions/0001_baseline.py").is_file()
     assert (target / "backend/migrations/development.py").is_file()
     assert (target / "backend/migrations/operations.py").is_file()
+    assert (target / "Makefile").is_file()
     assert (target / "backend/app/application.py").is_file()
     assert (target / "backend/app/telemetry/adapter.py").is_file()
     assert (target / "backend/app/utils/lazy_proxy.py").is_file()
@@ -103,7 +137,22 @@ def test_create_project_is_clean_independent_and_keeps_locked_dependencies(tmp_p
     assert not (target / "backend/app/logging_setup.py").exists()
     assert not (target / "backend/app/frontend.py").exists()
     assert not (target / "backend/app/main.py").exists()
-    assert (target / "scripts/create_project.py").is_file()
+    for scaffold_only in (
+        "scripts",
+        "backend/tests/test_project_creation.py",
+        "docs/project-creation.md",
+        "docs/project-alignment.md",
+    ):
+        assert not (target / scaffold_only).exists(), scaffold_only
+    provenance_path = target / ".scaffold.json"
+    assert provenance_path.is_file()
+    provenance = json.loads(provenance_path.read_text(encoding="utf-8"))
+    assert provenance["format"] == 1
+    assert provenance["template_name"] == "fullstack-starter"
+    assert provenance["template_version"] == "0.1.0"
+    assert re.fullmatch(r"[0-9a-f]{40}", provenance["template_commit"])
+    assert isinstance(provenance["template_dirty"], bool)
+    assert re.fullmatch(r"\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}Z", provenance["created_at"])
     assert (target / "entrypoints/service.sh").is_file()
     assert sorted(path.name for path in (target / "entrypoints").iterdir()) == ["service.sh"]
     assert (target / "backend/entrypoints/api.py").is_file()
@@ -154,7 +203,12 @@ def test_create_project_is_clean_independent_and_keeps_locked_dependencies(tmp_p
     assert (target / "frontend/pnpm-lock.yaml").read_bytes() == before["frontend/pnpm-lock.yaml"]
     assert (target / "README.md").read_text().startswith("# ledger-app\n")
     assert "http://127.0.0.1:18123/" in (target / "README.md").read_text()
-    assert "不代表新项目 ledger-app 已完成验证" in (target / "docs/history.md").read_text()
+    history_text = (target / "docs/history.md").read_text(encoding="utf-8")
+    assert "fullstack-starter" in history_text
+    assert "0.1.0" in history_text
+    assert provenance["template_commit"] in history_text
+    assert "不代表新项目 ledger-app 已完成验证" in history_text
+    assert "2026-11-17" not in history_text
     assert all((PROJECT_ROOT / name).read_bytes() == data for name, data in before.items())
 
     migration_config = tomllib.loads((target / "configs/app.toml").read_text())
@@ -272,25 +326,17 @@ def test_failed_copy_removes_only_its_new_target(
     assert marker.read_text() == "keep"
 
 
-def test_reusing_generated_project_excludes_custom_paths_and_rebases_absolute_paths(
+def test_reusing_template_with_custom_paths_excludes_and_rebases_absolute_paths(
     tmp_path: Path,
 ) -> None:
-    first = tmp_path / "first"
-    result = run_creator(
-        PROJECT_ROOT / "scripts/create-project.sh",
-        tmp_path,
-        arguments(first, "first-app", "18123"),
-    )
-    assert result.returncode == 0, result.stderr
+    first = stage_scaffold_template(tmp_path / "first")
     with (first / "configs/app.toml").open("rb") as handle:
         config = tomllib.load(handle)
     vite = tomllib.loads((first / "frontend/configs/vite.toml").read_text())
-    source_vite = tomllib.loads((PROJECT_ROOT / "frontend/configs/vite.toml").read_text())
-    assert vite["port"] == source_vite["port"]
     port = vite["port"]
     config["allowed_origins"] = [
-        "http://127.0.0.1:18123",
-        "http://localhost:18123",
+        "http://127.0.0.1:18001",
+        "http://localhost:18001",
         f"http://127.0.0.1:{port}",
         f"http://localhost:{port}",
         "https://example.test",
@@ -352,13 +398,7 @@ def test_reusing_generated_project_excludes_custom_paths_and_rebases_absolute_pa
 
 
 def test_external_runtime_path_is_rejected_without_touching_its_data(tmp_path: Path) -> None:
-    template = tmp_path / "template"
-    result = run_creator(
-        PROJECT_ROOT / "scripts/create-project.sh",
-        tmp_path,
-        arguments(template, "template-app", "18123"),
-    )
-    assert result.returncode == 0, result.stderr
+    template = stage_scaffold_template(tmp_path / "template")
     outside = tmp_path / "external-data"
     outside.mkdir()
     marker = outside / "keep"
@@ -388,13 +428,7 @@ def test_creator_rejects_source_paths_before_copying(
     field: str,
     destination: str,
 ) -> None:
-    template = tmp_path / "template"
-    result = run_creator(
-        PROJECT_ROOT / "scripts/create-project.sh",
-        tmp_path,
-        arguments(template, "template-app", "18123"),
-    )
-    assert result.returncode == 0, result.stderr
+    template = stage_scaffold_template(tmp_path / "template")
     path = template / "configs/app.toml"
     config = tomllib.loads(path.read_text())
     config["frontend_clean_output"] = False
@@ -418,15 +452,11 @@ def test_creator_rejects_source_paths_before_copying(
 
 
 def test_creator_rejects_invalid_template_settings_before_copying(tmp_path: Path) -> None:
-    template = tmp_path / "template"
-    result = run_creator(
-        PROJECT_ROOT / "scripts/create-project.sh",
-        tmp_path,
-        arguments(template, "template-app", "18123"),
-    )
-    assert result.returncode == 0, result.stderr
-    config_path = template / "entrypoints/service.sh"
-    config_path.write_text(config_path.read_text().replace("server_port=18123", "server_port=0"))
+    template = stage_scaffold_template(tmp_path / "template")
+    config_path = template / "configs/app.toml"
+    config = tomllib.loads(config_path.read_text(encoding="utf-8"))
+    config["service"]["port"] = 0
+    config_path.write_text(tomli_w.dumps(config), encoding="utf-8")
     target = tmp_path / "invalid-config"
     result = run_creator(
         template / "scripts/create-project.sh",
@@ -434,18 +464,12 @@ def test_creator_rejects_invalid_template_settings_before_copying(tmp_path: Path
         arguments(target, "sample-app", "18124"),
     )
     assert result.returncode == 1
-    assert "server_port" in result.stderr
+    assert "service.port" in result.stderr
     assert not target.exists()
 
 
 def test_creator_rejects_missing_entrypoint_and_removes_only_new_target(tmp_path: Path) -> None:
-    template = tmp_path / "template"
-    result = run_creator(
-        PROJECT_ROOT / "scripts/create-project.sh",
-        tmp_path,
-        arguments(template, "template-app", "18123"),
-    )
-    assert result.returncode == 0, result.stderr
+    template = stage_scaffold_template(tmp_path / "template")
     excluded = (
         "/.prettierrc.toml",
         "/.prettierignore",
@@ -511,6 +535,7 @@ def test_creator_rejects_missing_entrypoint_and_removes_only_new_target(tmp_path
     [
         ".prettierrc.toml",
         ".prettierignore",
+        "Makefile",
         "backend/app/infra/logging.py",
         "backend/entrypoints/__init__.py",
         "backend/app/telemetry/adapter.py",
@@ -524,13 +549,7 @@ def test_creator_rejects_missing_entrypoint_and_removes_only_new_target(tmp_path
 def test_creator_rejects_missing_required_source_without_changing_template_data(
     tmp_path: Path, missing_file: str
 ) -> None:
-    template = tmp_path / "template"
-    result = run_creator(
-        PROJECT_ROOT / "scripts/create-project.sh",
-        tmp_path,
-        arguments(template, "template-app", "18123"),
-    )
-    assert result.returncode == 0, result.stderr
+    template = stage_scaffold_template(tmp_path / "template")
     (template / missing_file).unlink()
     marker = template / ".data/keep.txt"
     marker.parent.mkdir()
@@ -556,13 +575,7 @@ def test_creator_always_excludes_project_runtime_and_restores_its_ignore_rule(
     tmp_path: Path,
     record_present: bool,
 ) -> None:
-    template = tmp_path / "template"
-    created = run_creator(
-        PROJECT_ROOT / "scripts/create-project.sh",
-        tmp_path,
-        arguments(template, "template-app", "18123"),
-    )
-    assert created.returncode == 0, created.stderr
+    template = stage_scaffold_template(tmp_path / "template")
     ignore = template / ".gitignore"
     ignore.write_text(
         "\n".join(line for line in ignore.read_text().splitlines() if line.strip("/") != ".run")
@@ -612,13 +625,7 @@ def test_git_ignores_private_files_and_runtime_artifacts(tmp_path: Path) -> None
 
 
 def test_creator_excludes_dependency_symlinks(tmp_path: Path) -> None:
-    template = tmp_path / "template"
-    created = run_creator(
-        PROJECT_ROOT / "scripts/create-project.sh",
-        tmp_path,
-        arguments(template, "template-app", "18123"),
-    )
-    assert created.returncode == 0, created.stderr
+    template = stage_scaffold_template(tmp_path / "template")
     external = tmp_path / "external-dependencies"
     external.mkdir()
     marker = external / "keep"
@@ -641,13 +648,7 @@ def test_creator_excludes_dependency_symlinks(tmp_path: Path) -> None:
 def test_creator_rejects_private_public_output_before_copying(
     tmp_path: Path, directory: str
 ) -> None:
-    template = tmp_path / "template"
-    created = run_creator(
-        PROJECT_ROOT / "scripts/create-project.sh",
-        tmp_path,
-        arguments(template, "template-app", "18123"),
-    )
-    assert created.returncode == 0, created.stderr
+    template = stage_scaffold_template(tmp_path / "template")
     config = template / "configs/app.toml"
     document = tomllib.loads(config.read_text())
     document.update(frontend_dir=directory, frontend_clean_output=False)
@@ -665,13 +666,7 @@ def test_creator_rejects_private_public_output_before_copying(
 
 
 def test_creator_excludes_obsolete_shell_even_when_template_contains_it(tmp_path: Path) -> None:
-    template = tmp_path / "template"
-    result = run_creator(
-        PROJECT_ROOT / "scripts/create-project.sh",
-        tmp_path,
-        arguments(template, "template-app", "18123"),
-    )
-    assert result.returncode == 0, result.stderr
+    template = stage_scaffold_template(tmp_path / "template")
     legacy = template / "backend/entrypoints/service.sh"
     legacy.write_text("#!/bin/sh\nexit 0\n")
     target = tmp_path / "clean-copy"
@@ -688,13 +683,7 @@ def test_creator_excludes_obsolete_shell_even_when_template_contains_it(tmp_path
 
 @pytest.mark.parametrize("extra", ["__init__.py", "extra.py", "extra.sh", "run_api.sh", "nested"])
 def test_creator_rejects_unsupported_root_entrypoint_content(tmp_path: Path, extra: str) -> None:
-    template = tmp_path / "template"
-    result = run_creator(
-        PROJECT_ROOT / "scripts/create-project.sh",
-        tmp_path,
-        arguments(template, "template-app", "18123"),
-    )
-    assert result.returncode == 0, result.stderr
+    template = stage_scaffold_template(tmp_path / "template")
     unsupported = template / "entrypoints" / extra
     if extra == "nested":
         unsupported.mkdir()
@@ -709,3 +698,123 @@ def test_creator_rejects_unsupported_root_entrypoint_content(tmp_path: Path, ext
     assert extra in result.stderr
     assert not target.exists()
     assert unsupported.exists()
+
+
+def test_generated_documents_are_clean_linked_and_prettier_formatted(tmp_path: Path) -> None:
+    target = tmp_path / "clean-docs-app"
+    result = run_creator(
+        PROJECT_ROOT / "scripts/create-project.sh",
+        tmp_path,
+        [*arguments(target, "clean-docs-app", "8080"), "--vite-port", "3000"],
+    )
+    assert result.returncode == 0, result.stdout + result.stderr
+
+    forbidden_tokens = (
+        "scaffold-only",
+        "project-creation.md",
+        "project-alignment.md",
+        "create_project.py",
+        "create-project.sh",
+        "../scripts/",
+    )
+    markdown_files = sorted(target.rglob("*.md"))
+    assert markdown_files
+    for doc in markdown_files:
+        text = doc.read_text(encoding="utf-8")
+        for token in forbidden_tokens:
+            assert token not in text, f"{token} leaked into {doc.relative_to(target)}"
+        for match in re.finditer(r"\[[^\]]+\]\(([^)]+)\)", text):
+            link = match.group(1).strip()
+            if link.startswith(("http://", "https://", "#")):
+                continue
+            target_part = link.split("#", 1)[0]
+            if not target_part:
+                continue
+            resolved = (doc.parent / target_part).resolve()
+            assert resolved.is_relative_to(target.resolve()), link
+            assert resolved.exists(), f"Broken link {link} in {doc.relative_to(target)}"
+
+    prettier = PROJECT_ROOT / "frontend/node_modules/.bin/prettier"
+    if prettier.is_file() and shutil.which("node") is not None:
+        declared_node = (PROJECT_ROOT / ".node-version").read_text(encoding="utf-8").strip()
+        declared_parts = tuple(int(part) for part in declared_node.split(".")[:3])
+        probe = subprocess.run(
+            ["node", "--version"], capture_output=True, text=True, check=False, timeout=5
+        )
+        version_match = re.search(r"v?(\d+)\.(\d+)\.(\d+)", probe.stdout)
+        actual_parts = (
+            tuple(int(part) for part in version_match.groups())
+            if probe.returncode == 0 and version_match is not None
+            else None
+        )
+        if (
+            actual_parts is not None
+            and actual_parts[0] == declared_parts[0]
+            and actual_parts >= declared_parts
+        ):
+            docs_to_check = [str(target / "README.md"), str(target / "AGENTS.md")]
+            docs_to_check.extend(str(path) for path in sorted((target / "docs").glob("*.md")))
+            docs_to_check.append(str(target / "backend/AGENTS.md"))
+            docs_to_check.append(str(target / "backend/migrations/AGENTS.md"))
+            docs_to_check.append(str(target / "frontend/AGENTS.md"))
+            check = subprocess.run(
+                [
+                    str(prettier),
+                    "--config",
+                    str(PROJECT_ROOT / ".prettierrc.toml"),
+                    "--check",
+                    *docs_to_check,
+                ],
+                cwd=target,
+                capture_output=True,
+                text=True,
+                timeout=30,
+            )
+            assert check.returncode == 0, check.stdout + check.stderr
+
+
+def test_non_git_template_does_not_inherit_outer_git_repository(tmp_path: Path) -> None:
+    if shutil.which("git") is None:
+        pytest.skip("git is required to test outer repository isolation")
+    subprocess.run(["git", "init", "--quiet"], cwd=tmp_path, check=True)
+    subprocess.run(["git", "config", "user.email", "test@example.com"], cwd=tmp_path, check=True)
+    subprocess.run(["git", "config", "user.name", "Test User"], cwd=tmp_path, check=True)
+    subprocess.run(
+        ["git", "commit", "--allow-empty", "-m", "outer commit"],
+        cwd=tmp_path,
+        check=True,
+        capture_output=True,
+    )
+
+    template = stage_scaffold_template(tmp_path / "nested/template")
+    target = tmp_path / "generated"
+    result = run_creator(
+        template / "scripts/create-project.sh",
+        tmp_path,
+        arguments(target, "non-git-app", "18125"),
+    )
+    assert result.returncode == 0, result.stdout + result.stderr
+
+    provenance = json.loads((target / ".scaffold.json").read_text(encoding="utf-8"))
+    assert provenance["template_commit"] is None
+    assert provenance["template_dirty"] is None
+    history_text = (target / "docs/history.md").read_text(encoding="utf-8")
+    assert "未纳入 Git 版本控制" in history_text
+
+
+def test_broken_scaffold_only_marker_is_rejected_without_leaving_target(tmp_path: Path) -> None:
+    template = stage_scaffold_template(tmp_path / "template")
+    readme = template / "README.md"
+    readme.write_text(
+        readme.read_text(encoding="utf-8") + "\n<!-- scaffold-only:start -->\nunclosed\n",
+        encoding="utf-8",
+    )
+    target = tmp_path / "broken-marker"
+    result = run_creator(
+        template / "scripts/create-project.sh",
+        tmp_path,
+        arguments(target, "broken-app", "18126"),
+    )
+    assert result.returncode == 1
+    assert "scaffold-only" in result.stderr
+    assert not target.exists()

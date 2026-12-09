@@ -5,6 +5,12 @@ export function readProjectSettings(path: string): {
   frontend_clean_output: boolean;
   allowed_hosts: string[];
   application: { title: string; version: string };
+  service: {
+    host: string;
+    port: number;
+    startup_timeout_seconds: number;
+    stop_timeout_seconds: number;
+  };
   testing: {
     temporary_directory: string;
     host: string;

@@ -1,6 +1,7 @@
 import asyncio
 import json
 import os
+import shutil
 import subprocess
 import sys
 from copy import deepcopy
@@ -14,8 +15,10 @@ from sqlalchemy.exc import TimeoutError as PoolTimeoutError
 
 from app import config as app_config
 from app.application import create_app
-from app.config import PROJECT_ROOT, ApplicationSettings, load_settings
+from app.config import CONFIG_FILE, PROJECT_ROOT, ApplicationSettings, load_settings
 from app.infra.database import create_database_engine
+from app.maintenance.dev_config import prepare_dev_config
+from app.maintenance.doctor import run_doctor
 from app.utils.path_safety import validate_runtime_paths
 from migrations.operations import upgrade_database
 from tests.helpers import read_config, save_config, write_config
@@ -401,8 +404,8 @@ def test_zero_and_false_are_explicit_values_not_missing_values(tmp_path: Path) -
     assert settings.logging.request_logging is False
 
 
-@pytest.mark.parametrize("section", ["client", "vite"])
-def test_old_frontend_sections_are_rejected(tmp_path: Path, section: str) -> None:
+@pytest.mark.parametrize("section", ["client", "vite", "telemetry"])
+def test_obsolete_sections_are_rejected(tmp_path: Path, section: str) -> None:
     path = write_config(tmp_path)
     data = read_config(path)
     data[section] = {}
@@ -413,6 +416,69 @@ def test_old_frontend_sections_are_rejected(tmp_path: Path, section: str) -> Non
         item["loc"] == (section,) and item["type"] == "extra_forbidden"
         for item in error.value.errors()
     )
+
+
+@pytest.mark.parametrize(
+    ("raw_host", "expected_host", "expected_health_url"),
+    [
+        ("127.0.0.1", "127.0.0.1", "http://127.0.0.1:18001"),
+        ("localhost", "localhost", "http://localhost:18001"),
+        ("LOCALHOST", "localhost", "http://localhost:18001"),
+        ("my-host.local", "my-host.local", "http://my-host.local:18001"),
+        ("::1", "::1", "http://[::1]:18001"),
+        ("0:0:0:0:0:0:0:1", "::1", "http://[::1]:18001"),
+        ("0.0.0.0", "0.0.0.0", "http://127.0.0.1:18001"),
+        ("::", "::", "http://[::1]:18001"),
+        ("0:0:0:0:0:0:0:0", "::", "http://[::1]:18001"),
+    ],
+)
+def test_valid_service_hosts_are_accepted_and_normalized(
+    tmp_path: Path, raw_host: str, expected_host: str, expected_health_url: str
+) -> None:
+    path = write_config(tmp_path)
+    data = read_config(path)
+    data["service"]["host"] = raw_host
+    save_config(path, data)
+    loaded = load_settings(path)
+    assert loaded.service.host == expected_host
+    assert loaded.service.health_url == expected_health_url
+
+
+@pytest.mark.parametrize(
+    "host",
+    [
+        "",
+        "127.0.0.1:18001",
+        "[::1]",
+        "fe80::1%lo0",
+        "bad;host",
+        "-badhost",
+        "bad-.local",
+        "a..b",
+        ".local",
+        "127.0.0.999",
+        "127.0.0.1 ",
+        "http://127.0.0.1",
+        "not:an:ipv6",
+    ],
+)
+def test_invalid_service_hosts_are_rejected(tmp_path: Path, host: str) -> None:
+    path = write_config(tmp_path)
+    data = read_config(path)
+    data["service"]["host"] = host
+    save_config(path, data)
+    with pytest.raises(ValidationError):
+        load_settings(path)
+
+
+@pytest.mark.parametrize("port", [0, 65536, "18001", True])
+def test_invalid_service_ports_are_rejected(tmp_path: Path, port: object) -> None:
+    path = write_config(tmp_path)
+    data = read_config(path)
+    data["service"]["port"] = port
+    save_config(path, data)
+    with pytest.raises(ValidationError):
+        load_settings(path)
 
 
 @pytest.mark.parametrize(
@@ -685,3 +751,243 @@ def test_runtime_file_paths_must_not_collide(tmp_path: Path) -> None:
     save_config(path, data)
     with pytest.raises(ValidationError, match="same file path"):
         load_settings(path)
+
+
+def test_prepare_dev_config_preserves_comments_and_validates_target(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    project = tmp_path / "project"
+    (project / "configs").mkdir(parents=True)
+    source = project / "configs/app.toml"
+    source.write_text(CONFIG_FILE.read_text(encoding="utf-8"), encoding="utf-8")
+    monkeypatch.setattr(app_config, "PROJECT_ROOT", project)
+    loaded = load_settings(source)
+    app_config.bind_settings(loaded)
+
+    generated = prepare_dev_config()
+    assert generated == (project / "configs/app.dev.local.toml").resolve()
+    text = generated.read_text(encoding="utf-8")
+    assert "# 所有应用配置项均为必填" in text
+    assert "serve_frontend = false" in text
+    dev_settings = load_settings(generated)
+    assert dev_settings.serve_frontend is False
+    assert dev_settings.service.model_dump() == loaded.service.model_dump()
+
+    for bad_target in (
+        Path("configs/app.dev.toml"),
+        Path("app.dev.local.toml"),
+        source,
+        Path("frontend/dist/app.local.toml"),
+        Path(".run/app.local.toml"),
+    ):
+        with pytest.raises(ValueError):
+            prepare_dev_config(bad_target)
+
+    cli_output = project / "configs/custom.local.toml"
+    cli_result = subprocess.run(
+        [
+            sys.executable,
+            "-m",
+            "entrypoints.cli",
+            "--config",
+            str(CONFIG_FILE),
+            "prepare-dev-config",
+            "--output",
+            str(cli_output),
+        ],
+        cwd=PROJECT_ROOT / "backend",
+        capture_output=True,
+        text=True,
+        timeout=10,
+        check=True,
+    )
+    assert Path(cli_result.stdout.strip()) == cli_output.resolve()
+    assert load_settings(cli_output).serve_frontend is False
+
+
+def _install_toolchain_stubs(directory: Path, *, node: str | None, pnpm: str | None) -> Path:
+    directory.mkdir(parents=True, exist_ok=True)
+    for name, version in (("node", node), ("pnpm", pnpm)):
+        stub = directory / name
+        if version is None:
+            stub.write_text("#!/bin/sh\nexit 127\n", encoding="utf-8")
+        else:
+            stub.write_text(f"#!/bin/sh\nprintf '%s\\n' '{version}'\n", encoding="utf-8")
+        stub.chmod(0o755)
+    return directory
+
+
+def test_doctor_reports_pass_and_detects_vite_or_tool_failures(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    project = tmp_path / "doctor-project"
+    (project / "configs").mkdir(parents=True)
+    (project / "backend").mkdir()
+    (project / "frontend/configs").mkdir(parents=True)
+    shutil.copy2(PROJECT_ROOT / ".node-version", project / ".node-version")
+    shutil.copy2(PROJECT_ROOT / "backend/.python-version", project / "backend/.python-version")
+    shutil.copy2(PROJECT_ROOT / "frontend/package.json", project / "frontend/package.json")
+    shutil.copy2(
+        PROJECT_ROOT / "frontend/configs/vite.toml", project / "frontend/configs/vite.toml"
+    )
+    (project / "configs/app.toml").write_text(
+        CONFIG_FILE.read_text(encoding="utf-8"), encoding="utf-8"
+    )
+    declared_node = (PROJECT_ROOT / ".node-version").read_text(encoding="utf-8").strip()
+    declared_pnpm = json.loads(
+        (PROJECT_ROOT / "frontend/package.json").read_text(encoding="utf-8")
+    )["packageManager"].removeprefix("pnpm@")
+    good_tools = _install_toolchain_stubs(
+        tmp_path / "good-tools", node=f"v{declared_node}", pnpm=declared_pnpm
+    )
+    base_path = os.environ["PATH"]
+    monkeypatch.setenv("PATH", f"{good_tools}{os.pathsep}{base_path}")
+    monkeypatch.setattr(app_config, "PROJECT_ROOT", project)
+    app_config.bind_settings(load_settings(project / "configs/app.toml"))
+
+    results = {item.name: item for item in run_doctor()}
+    assert set(results) == {
+        "application-config",
+        "python-runtime",
+        "sqlite-library",
+        "system-tools",
+        "frontend-toolchain",
+        "vite-config",
+    }
+    assert all(item.ok for item in results.values()), results
+    assert not (project / ".data").exists()
+    assert not (project / ".run").exists()
+    assert not (project / "logs").exists()
+    assert not (project / "configs/app.dev.local.toml").exists()
+
+    # 1) health_url 主机不在 allowed_hosts 中
+    blocked_health = write_config(tmp_path / "blocked-health")
+    blocked_data = read_config(blocked_health)
+    blocked_data["allowed_hosts"] = ["localhost"]
+    save_config(blocked_health, blocked_data)
+    app_config.bind_settings(load_settings(blocked_health))
+    blocked_results = {item.name: item for item in run_doctor()}
+    assert blocked_results["application-config"].ok is False
+    assert "allowed_hosts" in blocked_results["application-config"].detail
+
+    # 2) Vite proxy_target 端口与 service.port 不一致
+    mismatch_config = write_config(tmp_path / "mismatch")
+    mismatch_data = read_config(mismatch_config)
+    mismatch_data["service"]["port"] = 19999
+    save_config(mismatch_config, mismatch_data)
+    app_config.bind_settings(load_settings(mismatch_config))
+    mismatch_results = {item.name: item for item in run_doctor()}
+    assert mismatch_results["vite-config"].ok is False
+    assert "service.port" in mismatch_results["vite-config"].detail
+
+    # 3) service.host 与 vite.toml proxy_target 主机不可达（例如 ::1 vs 127.0.0.1）
+    ipv6_config = write_config(tmp_path / "ipv6-mismatch")
+    ipv6_data = read_config(ipv6_config)
+    ipv6_data["service"]["host"] = "::1"
+    save_config(ipv6_config, ipv6_data)
+    app_config.bind_settings(load_settings(ipv6_config))
+    ipv6_results = {item.name: item for item in run_doctor()}
+    assert ipv6_results["application-config"].ok is True
+    assert ipv6_results["vite-config"].ok is False
+    assert "incompatible" in ipv6_results["vite-config"].detail
+
+    # 4) vite.toml 带方括号 IPv6 被明确拒绝，不会拼出 [[::1]]
+    vite_path = project / "frontend/configs/vite.toml"
+    original_vite = vite_path.read_text(encoding="utf-8")
+    try:
+        vite_path.write_text(
+            original_vite.replace('host = "127.0.0.1"', 'host = "[::1]"'), encoding="utf-8"
+        )
+        app_config.bind_settings(load_settings(project / "configs/app.toml"))
+        bracket_results = {item.name: item for item in run_doctor()}
+        assert bracket_results["vite-config"].ok is False
+        assert "[[::1]]" not in bracket_results["vite-config"].detail
+    finally:
+        vite_path.write_text(original_vite, encoding="utf-8")
+
+    # 5) allowed_origins 缺少 Vite origin
+    origin_config = write_config(tmp_path / "missing-origin")
+    origin_data = read_config(origin_config)
+    origin_data["allowed_origins"] = ["http://127.0.0.1:18001"]
+    save_config(origin_config, origin_data)
+    app_config.bind_settings(load_settings(origin_config))
+    origin_results = {item.name: item for item in run_doctor()}
+    assert origin_results["vite-config"].ok is False
+    assert "allowed_origins" in origin_results["vite-config"].detail
+
+    # 6) change_origin = true 时 proxy_target 主机不在 allowed_hosts
+    proxy_host_config = write_config(tmp_path / "proxy-host-not-allowed")
+    proxy_host_data = read_config(proxy_host_config)
+    proxy_host_data["service"]["host"] = "0.0.0.0"
+    proxy_host_data["allowed_hosts"] = ["127.0.0.1"]
+    save_config(proxy_host_config, proxy_host_data)
+    try:
+        vite_path.write_text(
+            original_vite.replace(
+                'proxy_target = "http://127.0.0.1:18001"',
+                'proxy_target = "http://localhost:18001"',
+            ),
+            encoding="utf-8",
+        )
+        app_config.bind_settings(load_settings(proxy_host_config))
+        proxy_host_results = {item.name: item for item in run_doctor()}
+        assert proxy_host_results["vite-config"].ok is False
+        assert "allowed_hosts" in proxy_host_results["vite-config"].detail
+    finally:
+        vite_path.write_text(original_vite, encoding="utf-8")
+
+    # 7) CLI 退出码验证（通过与失败）
+    ok_cli = subprocess.run(
+        [sys.executable, "-m", "entrypoints.cli", "doctor"],
+        cwd=PROJECT_ROOT / "backend",
+        capture_output=True,
+        text=True,
+        timeout=15,
+    )
+    assert ok_cli.returncode == 0, ok_cli.stdout + ok_cli.stderr
+    fail_cli = subprocess.run(
+        [
+            sys.executable,
+            "-m",
+            "entrypoints.cli",
+            "--config",
+            str(mismatch_config),
+            "doctor",
+        ],
+        cwd=PROJECT_ROOT / "backend",
+        capture_output=True,
+        text=True,
+        timeout=15,
+    )
+    assert fail_cli.returncode == 1
+    assert "[FAIL] vite-config:" in fail_cli.stdout
+
+    # 8) node / pnpm 版本不匹配或缺失
+    app_config.bind_settings(load_settings(project / "configs/app.toml"))
+    bad_node_tools = _install_toolchain_stubs(
+        tmp_path / "bad-node", node="v22.0.0", pnpm=declared_pnpm
+    )
+    monkeypatch.setenv("PATH", f"{bad_node_tools}{os.pathsep}{base_path}")
+    bad_node_results = {item.name: item for item in run_doctor()}
+    assert bad_node_results["frontend-toolchain"].ok is False
+
+    bad_pnpm_tools = _install_toolchain_stubs(
+        tmp_path / "bad-pnpm", node=f"v{declared_node}", pnpm="10.0.0"
+    )
+    monkeypatch.setenv("PATH", f"{bad_pnpm_tools}{os.pathsep}{base_path}")
+    bad_pnpm_results = {item.name: item for item in run_doctor()}
+    assert bad_pnpm_results["frontend-toolchain"].ok is False
+
+    missing_pnpm_tools = _install_toolchain_stubs(
+        tmp_path / "missing-pnpm", node=f"v{declared_node}", pnpm=None
+    )
+    monkeypatch.setenv("PATH", f"{missing_pnpm_tools}{os.pathsep}{base_path}")
+    missing_pnpm_results = {item.name: item for item in run_doctor()}
+    assert missing_pnpm_results["frontend-toolchain"].ok is False
+    assert "missing" in missing_pnpm_results["frontend-toolchain"].detail
+
+    # 9) 系统工具缺失
+    monkeypatch.setenv("PATH", "")
+    missing_tool_results = {item.name: item for item in run_doctor()}
+    assert missing_tool_results["system-tools"].ok is False
+    assert missing_tool_results["frontend-toolchain"].ok is False
