@@ -12,7 +12,11 @@
 | Alembic 迁移与工具       | [backend/AGENTS.md](backend/AGENTS.md)、[backend/migrations/AGENTS.md](backend/migrations/AGENTS.md) |
 | 前端、构建与 E2E         | [frontend/AGENTS.md](frontend/AGENTS.md)                                                             |
 
-修改创建器时参考[项目创建指南](docs/project-creation.md#维护创建器)。README 的 `## 基于脚手架创建新项目` 与后续 `## 配置文件` 是创建器的裁剪边界，模板专属内容放在这两个标题之间。
+<!-- scaffold-only:start -->
+
+修改创建器时参考[项目创建指南](docs/project-creation.md#维护创建器)。模板专属文档段落使用 `<!-- scaffold-only:start -->` 与 `<!-- scaffold-only:end -->` 标记裁剪边界。
+
+<!-- scaffold-only:end -->
 
 ## 跨目录契约
 

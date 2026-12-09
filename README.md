@@ -11,17 +11,22 @@
 ```bash
 uv sync --directory backend --frozen
 pnpm --dir frontend install --frozen-lockfile
+uv run --directory backend python -m entrypoints.cli doctor
 uv run --directory backend python -m entrypoints.cli db-check
 uv run --directory backend python -m entrypoints.cli db-upgrade
 pnpm --dir frontend build
 sh entrypoints/service.sh run
 ```
 
-启动后访问 [http://127.0.0.1:18001/](http://127.0.0.1:18001/)，按 Ctrl+C 停止。后台启停及排查见[服务控制](docs/service.md#服务控制)。
+启动后访问 [http://127.0.0.1:18001/](http://127.0.0.1:18001/)，按 Ctrl+C 停止。根目录 [Makefile](Makefile) 也聚合了 `make setup`、`make doctor`、`make dev-api`、`make check` 等常用入口（`make help` 查看列表）。后台启停及排查见[服务控制](docs/service.md#服务控制)。
+
+<!-- scaffold-only:start -->
 
 ## 基于脚手架创建新项目
 
 [项目创建指南](docs/project-creation.md)提供创建命令、端口参数和生成后的准备步骤。
+
+<!-- scaffold-only:end -->
 
 ## 配置文件
 

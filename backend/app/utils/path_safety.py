@@ -24,11 +24,13 @@ SOURCE_DIRECTORIES = (
 SOURCE_FILES = (
     "AGENTS.md",
     "README.md",
+    "Makefile",
     ".gitignore",
     ".editorconfig",
     ".node-version",
     ".prettierrc.toml",
     ".prettierignore",
+    ".scaffold.json",
     ".env",
     ".env.example",
 )

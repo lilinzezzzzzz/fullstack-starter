@@ -26,11 +26,12 @@ sh scripts/create-project.sh \
 
 ## 2. 自动完成的调整
 
-- 复制源码、迁移、文档、项目规则、生成类型和锁文件。根据忽略规则及实际配置排除数据、备份、日志、依赖、缓存和构建产物。项目根的 `.run/`、`.git/`、`.env*` 和 `.secrets*` 固定排除。
-- 校验复制边界和必需文件。模板的数据、备份、日志及前端输出路径必须位于模板内，内部绝对路径转换为相对路径，并将实际运行路径写入副本的忽略规则。
-- 将应用标题改为 `my-app`，包名改为 `my-app-backend` 和 `my-app-frontend`。同步脚本监听端口、Vite 端口、代理和相应的允许来源。Hello 文案与 API 保留示例值。
+- 复制应用源码、迁移、应用指南、项目规则、生成类型和锁文件。根据忽略规则及实际配置排除数据、备份、日志、依赖、缓存和构建产物。项目根的 `.run/`、`.git/`、`.env*`、`.secrets*` 及脚手架专属资产（`scripts/`、`backend/tests/test_project_creation.py`、`docs/project-creation.md`、`docs/project-alignment.md` 与模板历史记录）固定排除。
+- 校验复制边界、必需文件及禁止保留的脚手架专属路径。模板的数据、备份、日志及前端输出路径必须位于模板内，内部绝对路径转换为相对路径，并将实际运行路径写入副本的忽略规则。
+- 将应用标题改为 `my-app`，包名改为 `my-app-backend` 和 `my-app-frontend`。同步 `service.port`、Vite 端口、代理和相应的允许来源。Hello 文案与 API 保留示例值。
 - 重写 uv 锁文件中的本地项目名并离线校验。第三方依赖版本和前端锁文件原样保留。
-- 更新 README、根 AGENTS、设计及配置文档中的项目名和端口，裁剪模板创建教程，为历史验证注明模板来源。其余指南的通用示例原样复制。操作时以生成副本的配置和版本文件为准。
+- 在新项目根目录写入 `.scaffold.json` 溯源元数据（记录模板名、版本、模板 Git 提交、模板工作区脏状态与 UTC 生成时间；模板根目录非独立 Git 仓库时提交与脏状态记为 `null`），并生成只包含脚手架来源和未验证声明的初始 `docs/history.md`。
+- 更新 `README.md`、`AGENTS.md` 及应用指南中的项目名与监听端口，剥离 `<!-- scaffold-only:start -->` / `<!-- scaffold-only:end -->` 标记段落和指向模板专属资源的表格条目并重对齐表格列宽。操作时以生成副本的配置和版本文件为准。
 
 创建器拒绝覆盖已有目录、文件或符号链接。复制或配置调整失败时，只清理本次新目标。生成阶段校验路径、源树及创建所需字段，完整应用配置由 `export-settings`、测试或首次启动校验。生成后继续安装依赖、建库和构建。
 
@@ -59,7 +60,7 @@ git status --short --untracked-files=all
 
 ## 维护创建器
 
-[create_project.py](../scripts/create_project.py) 使用 Python 标准库和 rsync，复用应用的[路径策略](../backend/app/utils/path_safety.py)。调整复制规则时核对必需文件、排除范围、符号链接、端口联动及锁文件。改动 README 模板段落时，保留[根规则](../AGENTS.md#范围与指令入口)中的裁剪边界，并用临时副本核对生成标题、端口和本地链接。
+[create_project.py](../scripts/create_project.py) 使用 Python 标准库和 rsync，复用应用的[路径策略](../backend/app/utils/path_safety.py)。调整复制规则时核对必需文件、脚手架专属排除项、符号链接、端口联动及锁文件。改动文档中的模板专属段落时，使用成对的 `<!-- scaffold-only:start -->` 与 `<!-- scaffold-only:end -->` 标记裁剪边界，并核对生成副本的 `.scaffold.json`、初始 `docs/history.md`、本地链接与 Markdown 格式。
 
 修改创建或复制逻辑后，从模板根目录运行定向测试。修改 Shell 入口时可用 `sh -n scripts/create-project.sh` 检查语法。
 
