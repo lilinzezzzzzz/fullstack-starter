@@ -6,7 +6,7 @@ from collections.abc import Generator
 from contextlib import contextmanager
 from typing import TYPE_CHECKING
 
-from app.telemetry.environment import configure_telemetry_environment
+from app.telemetry.environment import ZERO_SPAN_LIMITS, configure_telemetry_environment
 
 if TYPE_CHECKING:
     from opentelemetry.sdk.trace import TracerProvider
@@ -20,7 +20,7 @@ def _create_tracer_provider() -> TracerProvider:
 
     configure_telemetry_environment()
 
-    # SDK 会在导入时创建部分默认对象；必须先完成 TOML 环境桥接。
+    # SDK 会在导入时创建部分默认对象；必须先完成环境桥接。
     from opentelemetry import propagate
     from opentelemetry.metrics import NoOpMeterProvider
     from opentelemetry.sdk.resources import Resource
@@ -29,14 +29,11 @@ def _create_tracer_provider() -> TracerProvider:
     from opentelemetry.sdk.trace.sampling import ALWAYS_OFF
     from opentelemetry.trace.propagation.tracecontext import TraceContextTextMapPropagator
 
-    telemetry = settings.telemetry
     # 显式替换全局 propagator，避免模块缓存保留先前的外部选择。
-    propagate.set_global_textmap(
-        {"tracecontext": TraceContextTextMapPropagator()}[telemetry.propagators]
-    )
+    propagate.set_global_textmap(TraceContextTextMapPropagator())
     return TracerProvider(
-        sampler={"always_off": ALWAYS_OFF}[telemetry.sampler],
-        id_generator={"random": RandomIdGenerator()}[telemetry.id_generator],
+        sampler=ALWAYS_OFF,
+        id_generator=RandomIdGenerator(),
         # 直接构造 Resource，避免 Resource.create() 自动运行环境探测器。
         resource=Resource(
             {
@@ -44,10 +41,10 @@ def _create_tracer_provider() -> TracerProvider:
                 "service.version": settings.application.version,
             }
         ),
-        span_limits=SpanLimits(**telemetry.span_limits.model_dump()),
+        span_limits=SpanLimits(**ZERO_SPAN_LIMITS),
         active_span_processor=SynchronousMultiSpanProcessor(),
         meter_provider=NoOpMeterProvider(),
-        shutdown_on_exit=telemetry.shutdown_on_exit,
+        shutdown_on_exit=False,
     )
 
 

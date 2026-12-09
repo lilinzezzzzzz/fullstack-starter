@@ -1,3 +1,4 @@
+import ipaddress
 import os
 import tomllib
 from datetime import timedelta
@@ -11,6 +12,7 @@ from pydantic import (
     ConfigDict,
     Field,
     PrivateAttr,
+    field_validator,
     model_validator,
 )
 
@@ -82,8 +84,38 @@ class DatabaseSettings(ConfigSection):
 
 
 class ServiceSettings(ConfigSection):
+    host: str = Field(min_length=1)  # Uvicorn 监听地址（主机名或无方括号 IP 字面量）。
+    port: int = Field(ge=1, le=65535)  # Uvicorn 监听端口，1–65535。
     startup_timeout_seconds: float = Field(gt=0)  # 后台启动等待应用及健康检查就绪的期限。
     stop_timeout_seconds: float = Field(gt=0)  # 停止等待进程清理完成的期限；超时不强杀。
+
+    @field_validator("host")
+    @classmethod
+    def validate_host(cls, value: str) -> str:
+        if any(ch.isspace() for ch in value) or any(ch in "/@?#[]" for ch in value):
+            raise ValueError(
+                "service.host must be a hostname or IP literal without port or brackets"
+            )
+        if ":" in value:
+            try:
+                ipaddress.ip_address(value)
+            except ValueError as exc:
+                raise ValueError(
+                    "service.host must be a hostname or IP literal without port or brackets"
+                ) from exc
+        return value
+
+    @property
+    def health_url(self) -> str:
+        if self.host == "0.0.0.0":
+            health_host = "127.0.0.1"
+        elif self.host == "::":
+            health_host = "[::1]"
+        elif ":" in self.host:
+            health_host = f"[{self.host}]"
+        else:
+            health_host = self.host
+        return f"http://{health_host}:{self.port}"
 
 
 class LoggingSettings(ConfigSection):
@@ -112,53 +144,6 @@ class LoggingSettings(ConfigSection):
     @property
     def compression_format(self) -> Literal["gz", "zip"] | None:
         return None if self.compression == "none" else self.compression
-
-
-class SpanLimitSettings(ConfigSection):
-    # 全部显式传给 SDK，避免隐式默认值；当前不采集，随附 TOML 的八项均为 0。
-    max_attributes: int = Field(ge=0)  # 通用属性数量上限；0 不保留属性。
-    max_events: int = Field(ge=0)  # 每个 span 的事件数量上限；0 不保留事件。
-    max_links: int = Field(ge=0)  # 每个 span 的链接数量上限；0 不保留链接。
-    max_span_attributes: int = Field(ge=0)  # span 属性数量上限，覆盖通用数量限制。
-    max_event_attributes: int = Field(ge=0)  # 单个事件的属性数量上限。
-    max_link_attributes: int = Field(ge=0)  # 单个链接的属性数量上限。
-    max_attribute_length: int = Field(ge=0)  # 通用字符串属性长度上限，字符数。
-    max_span_attribute_length: int = Field(ge=0)  # span 字符串属性长度上限，字符数。
-
-
-class TelemetrySettings(ConfigSection):
-    tracing: bool  # 必须为 true，仅用于原生请求 trace 上下文，不代表开启采集。
-    metrics: bool  # 必须为 false，禁用请求指标采集。
-    logs: bool  # 必须为 false，禁用 OTel 日志；应用日志继续使用 Loguru。
-    operation_spans: bool  # 必须为 false，不额外创建操作级 span。
-    auto_configure: bool  # 必须为 false，不自动装配 telemetry 导出组件。
-    sampler: Literal["always_off"]  # 固定不采样，仍保留有效的 trace/span 标识。
-    id_generator: Literal["random"]  # 由 SDK 随机生成 trace/span 标识。
-    sdk_disabled: bool  # 必须为 false，避免 SDK 退化成无有效上下文的 NoOp。
-    internal_metrics_enabled: bool  # 必须为 false，关闭 SDK 自身指标。
-    shutdown_on_exit: bool  # 必须为 false，由 lifespan/CLI 显式关闭 provider。
-    context: Literal["contextvars_context"]  # 使用 contextvars 隔离并发请求的上下文。
-    propagators: Literal["tracecontext"]  # 仅接受 W3C tracecontext 传播格式。
-    # FastAPI 原生 telemetry 用于 HTTP 方法归类的非空大写方法列表。
-    known_methods: list[Annotated[str, Field(pattern=r"^[A-Z]+$")]] = Field(min_length=1)
-    span_limits: SpanLimitSettings  # SDK 的八项显式限制，不从环境变量补值。
-
-    @model_validator(mode="after")
-    def require_context_only(self) -> Self:
-        if not self.tracing or self.sdk_disabled:
-            raise ValueError("Native trace context requires tracing=true and sdk_disabled=false")
-        if any(
-            (
-                self.metrics,
-                self.logs,
-                self.operation_spans,
-                self.auto_configure,
-                self.internal_metrics_enabled,
-                self.shutdown_on_exit,
-            )
-        ):
-            raise ValueError("Telemetry collection, automatic export and exit hooks must stay off")
-        return self
 
 
 class TestingSettings(ConfigSection):
@@ -197,10 +182,9 @@ class Settings(ConfigSection):
     allowed_hosts: list[str]  # Host 主机名白名单，不含端口；空列表拒绝所有主机。
     allowed_origins: list[str]  # 额外允许的 Origin（协议/主机/端口），同源无需列入。
     application: ApplicationSettings  # 应用标识与文档入口，全部字段必填。
-    service: ServiceSettings  # 本机服务管理的启动与停止等待期限。
+    service: ServiceSettings  # Uvicorn 监听地址/端口与本机服务管理的等待期限。
     database: DatabaseSettings  # SQLite PRAGMA 与异步连接池参数。
     logging: LoggingSettings  # Loguru 文件、控制台及请求日志参数。
-    telemetry: TelemetrySettings  # 仅维护 trace 上下文的原生 SDK 参数。
     testing: TestingSettings  # 隔离验证资源、浏览器与执行预算。
 
     @model_validator(mode="after")

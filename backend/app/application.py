@@ -18,7 +18,7 @@ from app.routers import health, hello
 from app.schemas.common import ErrorResponse
 from app.telemetry import tracer_provider_scope
 from app.telemetry.adapter import TracerProviderAdapter
-from app.telemetry.environment import configure_telemetry_environment
+from app.telemetry.environment import FASTAPI_TELEMETRY_SETTINGS, configure_telemetry_environment
 from app.utils.database_lock import operation_lock
 
 
@@ -28,11 +28,7 @@ def create_app() -> FastAPI:
     application = FastAPI(
         telemetry={
             "tracer_provider": TracerProviderAdapter(),
-            "tracing": settings.telemetry.tracing,
-            "metrics": settings.telemetry.metrics,
-            "logs": settings.telemetry.logs,
-            "operation_spans": settings.telemetry.operation_spans,
-            "auto_configure": settings.telemetry.auto_configure,
+            **FASTAPI_TELEMETRY_SETTINGS,
         },
         title=settings.application.title,
         version=settings.application.version,
@@ -73,12 +69,12 @@ def _register_api_routes(application: FastAPI) -> None:
     api_router = APIRouter(
         prefix="/api",
         responses={
-            400: {"model": ErrorResponse},
-            403: {"model": ErrorResponse},
-            404: {"model": ErrorResponse},
-            422: {"model": ErrorResponse},
-            500: {"model": ErrorResponse},
-            503: {"model": ErrorResponse},
+            400: {"model": ErrorResponse, "description": "请求无效"},
+            403: {"model": ErrorResponse, "description": "禁止访问"},
+            404: {"model": ErrorResponse, "description": "未找到资源"},
+            422: {"model": ErrorResponse, "description": "请求内容无法处理"},
+            500: {"model": ErrorResponse, "description": "服务器内部错误"},
+            503: {"model": ErrorResponse, "description": "服务不可用"},
         },
     )
     api_router.include_router(health.router)

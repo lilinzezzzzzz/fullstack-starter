@@ -20,6 +20,12 @@ from app.config import BACKEND_ROOT, Settings, load_settings
 from app.telemetry import get_tracer_provider, tracer_provider_scope
 from app.telemetry import provider as telemetry_provider
 from app.telemetry.adapter import TracerProviderAdapter
+from app.telemetry.environment import (
+    FASTAPI_TELEMETRY_SETTINGS,
+    KNOWN_HTTP_METHODS,
+    TELEMETRY_ENVIRONMENT_DEFAULTS,
+    ZERO_SPAN_LIMITS,
+)
 from tests.helpers import read_config, response_trace_id, save_config, write_config
 
 POISONED_ENVIRONMENT = {
@@ -379,7 +385,7 @@ def test_fresh_process_ignores_environment_before_telemetry_imports(tmp_path: Pa
     assert result.stderr == ""
 
 
-def test_toml_controls_resource_limits_and_native_methods(
+def test_fixed_telemetry_policy_and_configured_application_resource(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     from opentelemetry.sdk import trace as sdk_trace
@@ -387,8 +393,6 @@ def test_toml_controls_resource_limits_and_native_methods(
     config = write_config(tmp_path)
     data = read_config(config)
     data["application"].update(title="configured-service", version="2.0.1")
-    data["telemetry"]["known_methods"] = ["POST"]
-    data["telemetry"]["span_limits"]["max_attributes"] = 7
     save_config(config, data)
     settings = load_settings(config)
     app_config.bind_settings(settings)
@@ -404,10 +408,10 @@ def test_toml_controls_resource_limits_and_native_methods(
             "service.name": "configured-service",
             "service.version": "2.0.1",
         }
-        limits.assert_called_once_with(**data["telemetry"]["span_limits"])
-        assert os.environ["OTEL_INSTRUMENTATION_HTTP_KNOWN_METHODS"] == "POST"
+        limits.assert_called_once_with(**ZERO_SPAN_LIMITS)
+        assert os.environ["OTEL_INSTRUMENTATION_HTTP_KNOWN_METHODS"] == ",".join(KNOWN_HTTP_METHODS)
         assert "OTEL_EXPORTER_OTLP_ENDPOINT" not in os.environ
-        assert app._native_telemetry._known_methods == frozenset({"POST"})
+        assert app._native_telemetry._known_methods == frozenset(KNOWN_HTTP_METHODS)
     with pytest.raises(RuntimeError, match="not initialized"):
         get_tracer_provider()
 
@@ -493,30 +497,25 @@ def test_owned_provider_is_closed_on_lifespan_exit(
         get_tracer_provider()
 
 
-@pytest.mark.parametrize(
-    ("field", "value"),
-    [
-        ("tracing", False),
-        ("sdk_disabled", True),
-        ("metrics", True),
-        ("logs", True),
-        ("operation_spans", True),
-        ("auto_configure", True),
-        ("internal_metrics_enabled", True),
-        ("shutdown_on_exit", True),
-        ("sampler", "always_on"),
-        ("propagators", "baggage"),
-        ("context", "external"),
-        ("known_methods", []),
-        ("sdk_disabled", 0),
-    ],
-)
-def test_configuration_cannot_disable_context_or_enable_collection(
-    tmp_path: Path, field: str, value: object
+def test_telemetry_policy_locks_context_only_and_rejects_telemetry_toml_section(
+    tmp_path: Path,
 ) -> None:
+    assert FASTAPI_TELEMETRY_SETTINGS["tracing"] is True
+    assert FASTAPI_TELEMETRY_SETTINGS["metrics"] is False
+    assert FASTAPI_TELEMETRY_SETTINGS["logs"] is False
+    assert FASTAPI_TELEMETRY_SETTINGS["operation_spans"] is False
+    assert FASTAPI_TELEMETRY_SETTINGS["auto_configure"] is False
+    assert TELEMETRY_ENVIRONMENT_DEFAULTS["OTEL_SDK_DISABLED"] == "false"
+    assert TELEMETRY_ENVIRONMENT_DEFAULTS["OTEL_PYTHON_SDK_INTERNAL_METRICS_ENABLED"] == "false"
+    assert TELEMETRY_ENVIRONMENT_DEFAULTS["FASTAPI_OTEL_AUTO_CONFIGURE"] == "false"
+
     config = write_config(tmp_path)
     data = read_config(config)
-    data["telemetry"][field] = value
+    data["telemetry"] = {"tracing": False}
     save_config(config, data)
-    with pytest.raises(ValidationError):
+    with pytest.raises(ValidationError) as error:
         load_settings(config)
+    assert any(
+        item["loc"] == ("telemetry",) and item["type"] == "extra_forbidden"
+        for item in error.value.errors()
+    )

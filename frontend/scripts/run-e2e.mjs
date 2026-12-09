@@ -118,6 +118,8 @@ export default createViteSettings(readProjectSettings(${JSON.stringify(configFil
   settings.data_dir = join(workDir, 'data');
   settings.backup_directory = join(workDir, 'backups');
   settings.serve_frontend = true;
+  settings.service.host = settings.testing.host;
+  settings.service.port = port;
   settings.logging.directory = join(workDir, 'logs');
   settings.logging.console = false;
   settings.allowed_origins = [baseURL];
@@ -162,13 +164,6 @@ export default createViteSettings(readProjectSettings(${JSON.stringify(configFil
   await symlink(join(projectRoot, 'backend/.venv'), join(serviceBackend, '.venv'), 'dir');
   await cp(join(projectRoot, 'entrypoints'), join(serviceRoot, 'entrypoints'), { recursive: true });
   const serviceEntry = join(serviceRoot, 'entrypoints/service.sh');
-  const serviceScript = (await readFile(serviceEntry, 'utf8'))
-    .replace(
-      /^server_host=.*$/m,
-      () => `server_host='${settings.testing.host.replaceAll("'", "'\\''")}'`,
-    )
-    .replace(/^server_port=[0-9]+$/m, `server_port=${port}`);
-  await writeFile(serviceEntry, serviceScript);
   const serviceCommand = `sh '${serviceEntry.replaceAll("'", "'\\''")}' run --config '${configFile.replaceAll("'", "'\\''")}'`;
   await writeFile(
     generatedConfig,

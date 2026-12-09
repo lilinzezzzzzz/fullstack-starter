@@ -29,7 +29,7 @@ sh entrypoints/service.sh stop
 
 新实例默认读取 `configs/app.toml`。准备另一份完整 TOML 后，可用 `sh entrypoints/service.sh restart --config configs/app.local.toml` 切换。相对路径从项目根解析。已有匹配实例时，`start` 和 `run` 直接返回 0。`status` 和 `stop` 只用已登记的实例记录，原 TOML 删除或损坏时也可执行。`restart` 省略 `--config` 时使用默认配置，在重启结束前应避免修改所选 TOML。
 
-后台启动期限来自 TOML 的 `service` 分组，前台 `run` 不受此期限约束。`stop` 使用实例登记时保存的停止期限，独立于 Uvicorn 的 10 秒优雅关闭等待。停止超时后进程可能仍在关闭，Shell 回报失败并停止重启流程。固定的监听参数与等待期限见[配置约定](configuration.md#uvicorn-cli-固定参数)。
+监听地址、端口与后台启停期限均来自 TOML 的 `service` 分组，前台 `run` 不受启停预算约束。`stop` 使用实例登记时保存的停止期限，独立于 Uvicorn 的 10 秒优雅关闭等待。停止超时后进程可能仍在关闭，Shell 回报失败并停止重启流程。固定的 Uvicorn 参数与等待期限见[配置约定](configuration.md#uvicorn-cli-固定参数)。
 
 ## 状态、日志与退出码
 
