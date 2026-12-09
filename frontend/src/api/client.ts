@@ -86,6 +86,9 @@ async function performRequest(
   expectJson: boolean,
 ): Promise<unknown> {
   const { method = 'GET', body, headers: extraHeaders, signal, timeoutSeconds } = options;
+  if (timeoutSeconds !== undefined && (!Number.isFinite(timeoutSeconds) || timeoutSeconds <= 0)) {
+    throw new RangeError('timeoutSeconds 必须是大于 0 的有限数值');
+  }
   if (signal?.aborted) throw signal.reason;
 
   const controller = new AbortController();
@@ -156,20 +159,25 @@ async function performRequest(
   }
 }
 
-export function requestJSON<T>(path: string, options: RequestOptions = {}): Promise<T> {
+type JsonRequestPath<T> = [T] extends [void] ? never : string;
+
+/** 发起要求返回有效 JSON 响应体的请求；204 No Content 或无响应体操作请使用 requestVoid。 */
+export function requestJSON<T>(path: JsonRequestPath<T>, options: RequestOptions = {}): Promise<T> {
   return performRequest(path, options, true) as Promise<T>;
 }
 
+/** 发起允许空响应体（如 204 No Content）的请求，仍支持 JSON body 序列化与统一错误解析。 */
 export async function requestVoid(path: string, options: RequestOptions = {}): Promise<void> {
   await performRequest(path, options, false);
 }
 
-export function getJSON<T>(path: string, signal?: AbortSignal): Promise<T> {
+export function getJSON<T>(path: JsonRequestPath<T>, signal?: AbortSignal): Promise<T> {
   return requestJSON<T>(path, { method: 'GET', signal });
 }
 
+/** 发起返回 JSON 响应体的写请求；无响应体（如 204）的写操作请使用 requestVoid。 */
 export function sendJSON<TResponse, TBody = unknown>(
-  path: string,
+  path: JsonRequestPath<TResponse>,
   method: Exclude<HttpMethod, 'GET'>,
   body?: TBody,
   options: Omit<RequestOptions, 'method' | 'body'> = {},

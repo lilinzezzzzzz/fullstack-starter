@@ -56,11 +56,44 @@ test('sendJSON serializes JSON body and sets Content-Type header', async (contex
   assert.equal(capturedInit.body, JSON.stringify({ name: 'demo' }));
 });
 
-test('requestVoid accepts 204 No Content without parsing JSON', async (context) => {
-  mockFetch(context, async () => new Response(null, { status: 204 }));
-  const result = await requestVoid('/api/v1/items/1', { method: 'DELETE' });
+test('requestVoid accepts 204 No Content and serializes JSON body when provided', async (context) => {
+  let capturedInit;
+  mockFetch(context, async (_url, init) => {
+    capturedInit = init;
+    return new Response(null, { status: 204 });
+  });
+  const result = await requestVoid('/api/v1/items/1', {
+    method: 'POST',
+    body: { archive: true },
+  });
   assert.equal(result, undefined);
+  assert.equal(capturedInit.method, 'POST');
+  assert.equal(capturedInit.headers.get('content-type'), 'application/json');
+  assert.equal(capturedInit.body, JSON.stringify({ archive: true }));
 });
+
+test('sendJSON rejects empty 204 response with INVALID_JSON', async (context) => {
+  mockFetch(context, async () => new Response(null, { status: 204 }));
+  await assert.rejects(
+    () => sendJSON('/api/v1/items/1', 'DELETE'),
+    (error) => error instanceof ApiError && error.status === 204 && error.code === 'INVALID_JSON',
+  );
+});
+
+for (const invalidTimeout of [0, -1, Number.NaN, Number.POSITIVE_INFINITY]) {
+  test(`rejects invalid timeoutSeconds=${invalidTimeout} before calling fetch`, async (context) => {
+    let called = false;
+    mockFetch(context, async () => {
+      called = true;
+      return new Response('{}', { status: 200 });
+    });
+    await assert.rejects(
+      () => sendJSON('/api/v1/items', 'POST', { a: 1 }, { timeoutSeconds: invalidTimeout }),
+      (error) => error instanceof RangeError,
+    );
+    assert.equal(called, false);
+  });
+}
 
 test('parses 422 validation details and falls back to traceparent header', async (context) => {
   mockFetch(
