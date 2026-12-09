@@ -4,6 +4,25 @@
 
 当前安装入口见 [README](../README.md)，运行和验证命令见[运行指南](service.md)与[开发指南](development.md)。架构和配置分别见[设计文档](design.md)与[配置约定](configuration.md)。
 
+## 2026-12-09 面向团队高频复用的脚手架改造与端到端验收
+
+本轮围绕多项目与团队高频复用场景完成三批次调整，并保持基于 OpenTelemetry SDK 与 FastAPI 原生 telemetry 的 W3C `traceparent` / `trace_id` 上下文契约不变：
+
+- 模板与生成项目解耦：创建器排除模板专属资产（`scripts/`、`backend/tests/test_project_creation.py`、`docs/project-creation.md`、`docs/project-alignment.md` 及模板演进历史），在新项目写入 `.scaffold.json` 溯源元数据与干净初始 `docs/history.md`；文档改用 `<!-- scaffold-only:start/end -->` 显式标记裁剪、表格条目清理重对齐与带主机上下文的端口替换。
+- 配置契约瘦身与维护 CLI：将 `service.host` / `service.port` 收归 `configs/app.toml` 并经 `export-service-settings` 导出给 `entrypoints/service.sh`、`scripts/create_project.py` 与 `frontend/scripts/run-e2e.mjs`；将锁死不可调的 `[telemetry]` 与 `[telemetry.span_limits]` 收拢为 `app/telemetry/environment.py` 不可变常量；新增 `prepare-dev-config`（生成被忽略的 `configs/app.dev.local.toml`）与只读环境及跨配置一致性自检 `doctor`。
+- 开发体验与业务底座：将 OpenAPI 中文元数据迁回后端 Router/Schema 源头，移除 `frontend/scripts/generate-api-types.mjs` 硬编码翻译字典；扩展 `frontend/src/api/client.ts`（`requestJSON`、`requestVoid`、`sendJSON`、`ApiError.details` 及 `traceparent` 兜底提取）并补充 Node 原生单元测试 `frontend/scripts/client.test.mjs`；新增根目录 `Makefile`（自动兼容直接 `pnpm` 与 `mise exec`）并补充带 `SessionDep` 的读写 Service 与前端写操作规范样板。
+
+验证环境为 macOS arm64、Python 3.14.7、SQLite 3.53.1、Node 24.22.0、pnpm 9.12.2：
+
+| 检查范围             | 命令或路径                                                                             | 结果                                                                           |
+| -------------------- | -------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------ |
+| 环境自检与统一门禁   | `make doctor` 与 `make check`（Shell、Ruff 61 文件、ESLint、tsc、Prettier、api/db）    | 全部通过；前端 `test:unit` 23 项通过                                           |
+| 完整后端回归         | `uv run --directory backend pytest`                                                    | 394 项全部通过，耗时 225.47 秒                                                 |
+| 隔离构建与浏览器 E2E | `make e2e`（临时项目 + 隔离构建 + Playwright Chromium）                                | 通过，Vite 构建 1718 个模块耗时 343 毫秒，Chromium 4 项流程 6.2 秒通过         |
+| 派生新项目首日全链路 | 临时目录运行 `create-project.sh` 生成 `team-demo` 后执行 `setup`/`doctor`/`check`/构建 | 全部通过；`.scaffold.json`、初始 `history.md` 与 `.gitignore` 规则验证后已清理 |
+
+日常 `.data/`、`.run/`、`logs/` 未修改，临时演练目录均已清理；浏览器验收范围为 Chromium，未验证其他浏览器或操作系统。
+
 ## 2026-11-17 后端精简阶段的前后端完整验收
 
 本轮在独立临时源码与依赖副本中执行，保留当前未提交实现，不操作原项目的运行环境。核对副本与当前 113 个源码及项目文件一致；副本 TOML 只调整 testing.temporary_directory 和 keep_artifacts，其余字段与原配置相同。数据库、备份、构建、日志、测试结果和工具缓存均位于本轮临时目录。临时服务使用动态端口，不使用日常端口或服务。环境为 macOS arm64、Python 3.14.7、SQLite 3.53.1、Node 24.22.0、pnpm 9.12.2；仅为本轮命令固定 Node/pnpm，不更改全局工具版本或依赖锁文件。
