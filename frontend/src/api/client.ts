@@ -1,41 +1,147 @@
 import { clientConfig } from '../config';
 
+export interface ApiErrorDetail {
+  readonly field: string;
+  readonly message: string;
+}
+
+export type HttpMethod = 'GET' | 'POST' | 'PUT' | 'PATCH' | 'DELETE';
+
+export interface RequestOptions {
+  readonly method?: HttpMethod;
+  readonly body?: unknown;
+  readonly headers?: Readonly<Record<string, string>>;
+  readonly signal?: AbortSignal;
+  readonly timeoutSeconds?: number;
+}
+
 export class ApiError extends Error {
   readonly status: number;
   readonly code: string;
   readonly traceId?: string;
+  readonly details: readonly ApiErrorDetail[];
 
-  constructor(message: string, status: number, code: string, traceId?: string) {
+  constructor(
+    message: string,
+    status: number,
+    code: string,
+    traceId?: string,
+    details: readonly ApiErrorDetail[] = [],
+  ) {
     super(message);
     this.name = 'ApiError';
     this.status = status;
     this.code = code;
     this.traceId = traceId;
+    this.details = details;
   }
 }
 
-export async function getJSON<T>(path: string, signal?: AbortSignal): Promise<T> {
+const TRACEPARENT_PATTERN = /^[0-9a-f]{2}-([0-9a-f]{32})-[0-9a-f]{16}-[0-9a-f]{2}(?:$|-)/;
+const ZERO_TRACE_ID = '0'.repeat(32);
+
+function extractTraceIdFromHeaders(headers: Headers): string | undefined {
+  const header = headers.get('traceparent')?.trim();
+  if (!header) return undefined;
+  const match = TRACEPARENT_PATTERN.exec(header);
+  const traceId = match?.[1];
+  return traceId && traceId !== ZERO_TRACE_ID ? traceId : undefined;
+}
+
+function parseErrorDetails(value: unknown): readonly ApiErrorDetail[] {
+  if (!Array.isArray(value)) return [];
+  const details: ApiErrorDetail[] = [];
+  for (const entry of value) {
+    if (
+      typeof entry === 'object' &&
+      entry !== null &&
+      typeof (entry as Record<string, unknown>).field === 'string' &&
+      typeof (entry as Record<string, unknown>).message === 'string'
+    ) {
+      details.push({
+        field: (entry as Record<string, string>).field as string,
+        message: (entry as Record<string, string>).message as string,
+      });
+    }
+  }
+  return details;
+}
+
+function toApiError(response: Response, body: unknown): ApiError {
+  const record = typeof body === 'object' && body !== null ? (body as Record<string, unknown>) : {};
+  const message =
+    typeof record.message === 'string' ? record.message : `请求失败（HTTP ${response.status}）`;
+  const code = typeof record.code === 'string' ? record.code : 'HTTP_ERROR';
+  const traceId =
+    typeof record.trace_id === 'string'
+      ? record.trace_id
+      : extractTraceIdFromHeaders(response.headers);
+  const details = parseErrorDetails(record.details);
+  return new ApiError(message, response.status, code, traceId, details);
+}
+
+async function performRequest(
+  path: string,
+  options: RequestOptions,
+  expectJson: boolean,
+): Promise<unknown> {
+  const { method = 'GET', body, headers: extraHeaders, signal, timeoutSeconds } = options;
   if (signal?.aborted) throw signal.reason;
+
   const controller = new AbortController();
   const cancel = () => controller.abort(signal?.reason);
   signal?.addEventListener('abort', cancel, { once: true });
-  const timeout = setTimeout(() => controller.abort(), clientConfig.request_timeout_seconds * 1000);
+  const timeoutMs = (timeoutSeconds ?? clientConfig.request_timeout_seconds) * 1000;
+  const timeout = setTimeout(() => controller.abort(), timeoutMs);
+
+  const headers = new Headers({ Accept: 'application/json' });
+  if (extraHeaders) {
+    for (const [key, value] of Object.entries(extraHeaders)) {
+      headers.set(key, value);
+    }
+  }
+
+  let serializedBody: string | undefined;
+  if (body !== undefined) {
+    if (!headers.has('Content-Type')) {
+      headers.set('Content-Type', 'application/json');
+    }
+    serializedBody = JSON.stringify(body);
+  }
+
   try {
     const response = await fetch(path, {
-      headers: { Accept: 'application/json' },
+      method,
+      headers,
+      body: serializedBody,
       signal: controller.signal,
     });
-    const body = await response.json().catch(() => null);
     if (!response.ok) {
+      const errorBody = await response.json().catch(() => null);
+      throw toApiError(response, errorBody);
+    }
+    if (!expectJson) {
+      return undefined;
+    }
+    const rawText = await response.text();
+    if (!rawText.trim()) {
       throw new ApiError(
-        typeof body?.message === 'string' ? body.message : `请求失败（HTTP ${response.status}）`,
+        '接口未返回有效 JSON',
         response.status,
-        typeof body?.code === 'string' ? body.code : 'HTTP_ERROR',
-        typeof body?.trace_id === 'string' ? body.trace_id : undefined,
+        'INVALID_JSON',
+        extractTraceIdFromHeaders(response.headers),
       );
     }
-    if (body === null) throw new ApiError('接口未返回有效 JSON', response.status, 'INVALID_JSON');
-    return body as T;
+    try {
+      return JSON.parse(rawText) as unknown;
+    } catch {
+      throw new ApiError(
+        '接口未返回有效 JSON',
+        response.status,
+        'INVALID_JSON',
+        extractTraceIdFromHeaders(response.headers),
+      );
+    }
   } catch (error) {
     if (signal?.aborted) throw error;
     if (error instanceof ApiError) throw error;
@@ -48,4 +154,25 @@ export async function getJSON<T>(path: string, signal?: AbortSignal): Promise<T>
     clearTimeout(timeout);
     signal?.removeEventListener('abort', cancel);
   }
+}
+
+export function requestJSON<T>(path: string, options: RequestOptions = {}): Promise<T> {
+  return performRequest(path, options, true) as Promise<T>;
+}
+
+export async function requestVoid(path: string, options: RequestOptions = {}): Promise<void> {
+  await performRequest(path, options, false);
+}
+
+export function getJSON<T>(path: string, signal?: AbortSignal): Promise<T> {
+  return requestJSON<T>(path, { method: 'GET', signal });
+}
+
+export function sendJSON<TResponse, TBody = unknown>(
+  path: string,
+  method: Exclude<HttpMethod, 'GET'>,
+  body?: TBody,
+  options: Omit<RequestOptions, 'method' | 'body'> = {},
+): Promise<TResponse> {
+  return requestJSON<TResponse>(path, { ...options, method, body });
 }

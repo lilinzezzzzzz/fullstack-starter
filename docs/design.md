@@ -12,7 +12,7 @@ FastAPI 提供 API 并托管 React SPA 的构建产物。依赖、数据库和�
 | ----------- | ------------------------------------------------------------------------------- |
 | HTTP 与校验 | FastAPI、单 worker Uvicorn、Pydantic v2                                         |
 | 数据        | SQLite、SQLAlchemy 2.0 async、aiosqlite、Alembic                                |
-| 配置与日志  | TOML、`tomllib`、Loguru、FastAPI 原生 telemetry                                 |
+| 配置与日志  | TOML、`tomllib`、Loguru、FastAPI 原生 telemetry（OpenTelemetry SDK W3C 上下文） |
 | 前端        | React、React Router、TypeScript、Vite、TanStack Query、Semi Design、CSS Modules |
 | 接口类型    | openapi-typescript                                                              |
 | 工具链      | uv、pnpm、Ruff、pytest、ESLint、Prettier、Playwright Chromium                   |
@@ -70,15 +70,15 @@ TanStack Query 负责服务端状态，`api/client.ts` 处理超时、取消和�
 
 成功响应直接返回 Schema，错误包含 `code`、`message`、`details`、`trace_id`。未知 API、缺失静态资源和已禁用的文档路径返回真实 404。SPA 回退仅适用于接受 HTML、符合页面路径条件的 GET 或 HEAD 请求。HTTP 异常头只透传 `Allow`、`WWW-Authenticate`、`Retry-After`。
 
-正常和错误响应均携带当前服务端的 `traceparent`。有效上游上下文沿用 trace ID，服务端创建新的 span ID。上游缺失或无效时由 SDK 创建上下文。中间件将同一 trace ID 带入错误体与请求日志，500 处理器从请求状态恢复该上下文。响应头使用标准 `traceparent`，不加 `X-Trace-ID` 或 `tracestate`。
+正常和错误响应均携带当前服务端的 `traceparent`。有效上游上下文沿用 `trace_id`，服务端通过 OpenTelemetry SDK 创建新的 `span_id`；上游缺失或无效时由 SDK 创建新上下文。中间件将同一 `trace_id` 带入错误体与请求日志，500 处理器从请求状态恢复该上下文。响应头使用标准 W3C `traceparent`，不加 `X-Trace-ID` 或 `tracestate`。
 
-FastAPI 通过公共 API 适配器访问 lifespan 内的 provider，适配器每次操作读取当前作用域，避免复用已关闭的 SDK 资源。采样关闭，上游采样标记不会启用本地记录。环境白名单和采集边界见[遥测配置](configuration.md#遥测上下文与环境隔离)。
+当前基于 OpenTelemetry SDK 与 FastAPI 原生 telemetry 仅接入 W3C `traceparent` / `trace_id` 上下文：适配器每次操作读取 lifespan 内的当前作用域，避免复用已关闭的 SDK 资源；采样与采集、自动导出均固定关闭，环境白名单和隔离边界见[遥测上下文与环境隔离](configuration.md#遥测上下文与环境隔离)。
 
 接口类型从 Pydantic Schema 经 OpenAPI 导出，再生成 TypeScript。生成与一致性检查见[开发指南](development.md#接口类型与验证)。
 
 ## 配置、访问与进程边界
 
-`service.sh` 从 Python CLI 取得配置来源、日志路径和启停预算，在同一 PID 登记实例并 `exec` Uvicorn。后台通过 `nohup` 调用同一个前台启动路径。运维负责串行执行命令、保持单实例。数据库维护锁只约束使用同一锁机制的数据库访问。固定启动参数见[配置约定](configuration.md#uvicorn-cli-固定参数)。
+`service.sh` 从 Python CLI 取得配置来源、监听地址与端口、健康检查 URL、日志路径和启停预算，在同一 PID 登记实例并 `exec` Uvicorn。后台通过 `nohup` 调用同一个前台启动路径。运维负责串行执行命令、保持单实例。数据库维护锁只约束使用同一锁机制的数据库访问。固定启动参数见[配置约定](configuration.md#uvicorn-cli-固定参数)。
 
 `.run/` 保存实例记录与控制台日志。格式 3 记录保存 PID、系统启动时间、配置、URL、应用日志和停止期限；记录通过 pending 文件原子替换。运行文件检查所有者和 0600 权限，拒绝符号链接。身份使用 PID 和 C/UTC 系统启动时间，僵尸进程视为已退出。检查到发信号之间仍存在 PID 复用竞态，记录丢失也会影响实例发现。
 
@@ -88,7 +88,13 @@ E2E 在临时项目完成构建、升级和真实浏览器流程，通过 Shell 
 
 ## V1 范围与验收
 
-V1 包含 Hello 示例、异步数据库访问、显式迁移与备份、服务管理、配置校验、日志与链路标识、前端托管和开发验证工具。登录、业务 CRUD、后台队列和部署编排按实际项目需要另行设计。已有项目可以沿用自身的基础设施和业务边界，具体方法见[架构对齐指南](project-alignment.md)。
+V1 包含 Hello 示例、异步数据库访问、显式迁移与备份、服务管理、配置校验、日志与链路标识、前端托管和开发验证工具。登录、业务 CRUD、后台队列和部署编排按实际项目需要另行设计。
+
+<!-- scaffold-only:start -->
+
+已有项目可以沿用自身的基础设施和业务边界，具体方法见[架构对齐指南](project-alignment.md)。
+
+<!-- scaffold-only:end -->
 
 ## 官方资料
 
