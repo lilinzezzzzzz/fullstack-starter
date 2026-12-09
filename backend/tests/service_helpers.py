@@ -101,7 +101,7 @@ def isolated_service_project(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) ->
     project = tmp_path / "isolated project 中文"
     backend = project / "backend"
     backend.mkdir(parents=True)
-    for name in ("app", "entrypoints", "migrations"):
+    for name in ("app", "entrypoints", "maintenance", "migrations"):
         shutil.copytree(
             BACKEND_ROOT / name, backend / name, ignore=shutil.ignore_patterns("__pycache__")
         )

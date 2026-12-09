@@ -26,6 +26,7 @@ Python 和 Node.js 版本分别见 [backend/.python-version](../backend/.python-
 | [entrypoints/service.sh](../entrypoints/service.sh) | 服务控制和 Uvicorn 启动                             |
 | [backend/entrypoints/](../backend/entrypoints/)     | `api.py` 暴露 ASGI app，`cli.py` 处理维护和导出命令 |
 | [backend/app/](../backend/app/)                     | 应用装配、业务层、配置、数据库与 HTTP 适配          |
+| [backend/maintenance/](../backend/maintenance/)     | 数据库快照、开发配置生成与环境诊断等 CLI 维护能力   |
 | [backend/migrations/](../backend/migrations/)       | Alembic 版本、升级、候选迁移生成与检查              |
 | [frontend/src/](../frontend/src/)                   | 页面、组件、API 客户端、查询、样式与生成类型        |
 | [frontend/scripts/](../frontend/scripts/)           | 配置读取、类型生成、构建与 E2E 工具                 |
@@ -42,7 +43,6 @@ Python 和 Node.js 版本分别见 [backend/.python-version](../backend/.python-
 | `services/`             | 业务规则、查询和写事务。同文件 `new_*_service` 工厂组装依赖            |
 | `models/` 与 `schemas/` | 分别定义持久化结构与接口数据结构                                       |
 | `infra/`                | 异步数据库、日志桥接、静态文件、HTTP 中间件和错误适配                  |
-| `maintenance/`          | 数据库快照等 CLI 维护能力                                              |
 | `utils/`                | 供应用和工程工具复用的标准库模块，包括路径策略、数据库锁和属性读取代理 |
 
 依赖从 Router 指向 Service，再到数据库或外部适配。业务类通过构造参数接收依赖，FastAPI 的 Request、Depends 和响应 Schema 在边界处理。HelloService 为无状态示例，工厂缓存的实例不持有请求资源。`infra/` 可依赖配置和框架，业务与基础设施均由应用工厂或 CLI 装配。
