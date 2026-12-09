@@ -262,6 +262,7 @@ ROOT_PROJECT_FILES = (
 SOURCE_TREE_ROOTS = (
     "entrypoints",
     "backend/app",
+    "backend/maintenance",
     "backend/migrations",
     "backend/entrypoints",
     "backend/tests",

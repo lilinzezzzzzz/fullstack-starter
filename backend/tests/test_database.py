@@ -24,8 +24,8 @@ from app.infra.database import (
     check_sqlite_version,
     create_database_engine,
 )
-from app.maintenance.backup import DatabaseBackup
 from app.utils.database_lock import ServiceError, operation_lock
+from maintenance.backup import DatabaseBackup
 from migrations.operations import migration_config, upgrade_database
 from tests.helpers import read_config, save_config, settings_for, write_config
 
@@ -313,7 +313,7 @@ async def test_backup_names_stay_unique_when_timestamps_match(
 ) -> None:
     clock = Mock(wraps=datetime)
     clock.now.return_value = datetime(2026, 11, 6, tzinfo=UTC)
-    monkeypatch.setattr("app.maintenance.backup.datetime", clock)
+    monkeypatch.setattr("maintenance.backup.datetime", clock)
 
     backup = DatabaseBackup()
     first = await backup.create_snapshot()

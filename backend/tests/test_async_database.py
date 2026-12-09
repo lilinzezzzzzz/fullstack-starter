@@ -11,7 +11,7 @@ from sqlalchemy import text
 
 from app.config import BACKEND_ROOT, Settings
 from app.infra.database import create_database_engine, get_session, session_factory_scope
-from app.maintenance.backup import DatabaseBackup
+from maintenance.backup import DatabaseBackup
 from migrations.operations import migration_heads
 
 

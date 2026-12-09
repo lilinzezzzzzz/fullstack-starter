@@ -8,9 +8,9 @@ from alembic.util import CommandError
 from sqlalchemy.exc import SQLAlchemyError
 
 from app import config
-from app.maintenance.backup import DatabaseBackup
-from app.maintenance.dev_config import prepare_dev_config
-from app.maintenance.doctor import run_doctor
+from maintenance.backup import DatabaseBackup
+from maintenance.dev_config import prepare_dev_config
+from maintenance.doctor import run_doctor
 from migrations.development import DatabaseMigrations
 from migrations.operations import upgrade_database
 

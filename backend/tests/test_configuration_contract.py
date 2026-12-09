@@ -17,9 +17,9 @@ from app import config as app_config
 from app.application import create_app
 from app.config import CONFIG_FILE, PROJECT_ROOT, ApplicationSettings, load_settings
 from app.infra.database import create_database_engine
-from app.maintenance.dev_config import prepare_dev_config
-from app.maintenance.doctor import run_doctor
 from app.utils.path_safety import validate_runtime_paths
+from maintenance.dev_config import prepare_dev_config
+from maintenance.doctor import run_doctor
 from migrations.operations import upgrade_database
 from tests.helpers import read_config, save_config, write_config
 

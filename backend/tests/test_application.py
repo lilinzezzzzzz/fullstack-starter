@@ -39,9 +39,9 @@ from tests.helpers import settings_for, write_config
         "app.telemetry.adapter",
         "migrations.operations",
         "migrations.development",
-        "app.maintenance.backup",
-        "app.maintenance.dev_config",
-        "app.maintenance.doctor",
+        "maintenance.backup",
+        "maintenance.dev_config",
+        "maintenance.doctor",
     ],
 )
 def test_plain_import_does_not_load_settings_or_create_runtime_resources(
